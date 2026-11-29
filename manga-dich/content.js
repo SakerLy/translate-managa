@@ -79,6 +79,8 @@
     .md-b.editing{outline:2px solid #ff6740;cursor:text;background:#fffffff2!important;color:#111!important;text-shadow:none!important}
     .md-b.off{opacity:.08}
     .md-b{touch-action:none;user-select:none}
+    .md-b.md-wait{visibility:hidden}
+    .md-b.md-float{background:transparent!important;box-shadow:none!important;text-shadow:0 0 2px #fff,0 0 2px #fff,0 0 3px #fff,0 0 4px #fff;color:#111!important}
     .md-b.dragging{cursor:grabbing;opacity:.85;outline:2px dashed #ff6740}
     .md-b.st-small,.md-b.st-whisper{line-height:1.05;letter-spacing:-.2px}
     .md-b.st-big{line-height:1.05;font-weight:800}
@@ -198,6 +200,15 @@
   // translation with its first and last lines cut off.
   const unclip = (b) => {
     if (fits(b) || !b.parentElement) return;
+    // a box with a known edge (its bubble, its lettering's room) never grows past it: the text goes a size smaller
+    // instead (live report: "lớp phủ tràn ra bên ngoài")
+    if (b.dataset.limit) {
+      for (let s = parseFloat(b.style.fontSize) - 1; s >= 5 && !fits(b); s--) {
+        b.style.fontSize = s + 'px';
+        if (b.classList.contains('shaped')) { const lines = shapeAt(b, s); if (lines) b.textContent = lines.join('\n'); else { b.classList.remove('shaped'); b.textContent = b.dataset.raw; } }
+      }
+      return;
+    }
     const P = b.parentElement, pw = P.clientWidth, ph = P.clientHeight;
     if (!pw || !ph) return;
     const needW = Math.max(b.clientWidth, b.scrollWidth + 2), needH = Math.max(b.clientHeight, b.scrollHeight + 2);
@@ -259,8 +270,7 @@
     // Lettering the pixels already found gets a thin red frame and a number on the copy the model sees - never on
     // `px` - and the model names the number for each line, so those lines land exactly where the lettering is
     // instead of where GPT guessed (swapped x/y, boxes off by a bubble). Text in no frame keeps the model's box.
-    const marks = typeof textBlocks === 'function' ? textBlocks(px).filter((t) => t.n >= 6 && !t.faded)
-      .sort((a, z) => a.y - z.y || z.x - a.x).slice(0, 40).map((t, i) => ({ id: i + 1, x: t.x, y: t.y, w: t.w, h: t.h })) : [];
+    const marks = typeof pageMarks === 'function' ? pageMarks(px) : [];
     const fs = Math.max(12, Math.round(c.height / 90)), lw = Math.max(2, Math.round(c.height / 700));
     g.lineWidth = lw; g.font = `bold ${fs}px sans-serif`; g.textBaseline = 'top';
     for (const m of marks) {
@@ -627,9 +637,12 @@
           }
           if (p.limit === false) delete b.dataset.limit; else if (p.limit) b.dataset.limit = JSON.stringify(p.limit);
           if (p.plain) { delete b.dataset.shape; b.classList.remove('shaped'); b.textContent = b.dataset.raw; }
+          b.classList.toggle('md-float', p.float); // no slab over the art (fit.js planLine)
           coverOwn();
         };
-        if (!quick) jobs.push(dress);
+        // Erased first, then shown (live request: "xoá sạch rồi hãy đưa text vào"): the text appears once its source
+        // lettering is gone, never over it while the erase work is still queued.
+        if (!quick) { b.classList.add('md-wait'); jobs.push(() => { try { dress(); } finally { b.classList.remove('md-wait'); } }); }
         // Drag a translation to move it, Shift+drag to resize it. The spot is kept for this page and teaches the
         // extension where this model's boxes tend to land (background.js learnPlacement).
         let dragged = false;
@@ -888,7 +901,12 @@
             same.full = { ...f, x: x0, y: y0, w: Math.max(f.x + f.w, x.x + x.w) - x0, h: Math.max(f.y + f.h, x.y + x.h) - y0 };
             return false;
           }));
-          const again = new Set(extra.map((x) => norm(x.text)));
+          // Same sentence twice = the page line was misplaced - for a real sentence. Short cries ("Hư…", "Hả…", "Ha…")
+          // repeat all over a page: the crop's "Hư…" deleted the right "Hư…" in another bubble and stacked a second one
+          // on its own spot (live Inbi ch.4/7). A short one that lands on a line already saying it is just dropped.
+          const ovl = (a, z) => Math.max(0, Math.min(a.x + a.w, z.x + z.w) - Math.max(a.x, z.x)) * Math.max(0, Math.min(a.y + a.h, z.y + z.h) - Math.max(a.y, z.y));
+          extra.splice(0, extra.length, ...extra.filter((x) => norm(x.text).length >= 8 || !res.bubbles.some((b) => norm(b.text) === norm(x.text) && ovl(x, b) > 0.3 * Math.min(x.w * x.h, b.w * b.h))));
+          const again = new Set(extra.map((x) => norm(x.text)).filter((k) => k.length >= 8));
           res.bubbles = res.bubbles.filter((b) => !again.has(norm(b.text)));
           lost = before - res.bubbles.length;
           for (const x of extra) for (const b of res.bubbles) {

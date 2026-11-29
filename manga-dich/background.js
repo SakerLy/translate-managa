@@ -527,7 +527,7 @@ function parseBubbles(text, size, marks = []) {
       const x0 = Math.min(...on.map((m) => m.x)), y0 = Math.min(...on.map((m) => m.y));
       const w = Math.max(...on.map((m) => m.x + m.w)) - x0, h = Math.max(...on.map((m) => m.y + m.h)) - y0;
       const st = STYLES.has(style) ? style : '';
-      return [{ x: x0, y: y0, w, h, text: t.trim(), marked: true, ...(src && { src }), ...(who && { who }), ...(KINDS.has(kind) && { kind }), ...(sfx && { sfx: true }), ...(st && { style: st }) }];
+      return [{ x: x0, y: y0, w, h, text: t.trim(), marked: true, markIds: on.map((m) => m.id), ...(src && { src }), ...(who && { who }), ...(KINDS.has(kind) && { kind }), ...(sfx && { sfx: true }), ...(st && { style: st }) }];
     }
     // GPT models garble box_2d now and then; each shape below lost lines on live MangaDex pages:
     //   3 numbers [134, 593, 173]: top, left, bottom - guess the right edge, the pixel fit finds the bubble
@@ -546,6 +546,35 @@ function parseBubbles(text, size, marks = []) {
     const st = STYLES.has(style) ? style : '';
     return w > 0 && h > 0 && w * h <= 2500 ? [{ x: x0, y: y0, w, h, text: t.trim(), ...(src && { src }), ...(who && { who }), ...(KINDS.has(kind) && { kind }), ...(sfx && { sfx: true }), ...(st && { style: st }) }] : [];
   });
+  // A line the model left without a frame number while an unnamed frame sits right there: that frame is its lettering
+  // (live report: "PHẢI…" for the "YEAH…" bubble drawn as a white block on the cook's face, its bubble left in
+  // English - "text ở bong bóng nào thì đưa đúng vào bong bóng đó"). Nearest pairs first, one line per frame, never an
+  // SFX (those are often drawn outside any frame on purpose).
+  if (marks.length) {
+    const claimed = new Set(parsed.flatMap((b) => b.markIds || []));
+    const free = marks.filter((m) => !claimed.has(m.id));
+    const pairs = [];
+    parsed.forEach((b, i) => {
+      if (b.marked || b.sfx || b.kind === 'sfx') return;
+      const bx = b.x + b.w / 2, by = b.y + b.h / 2;
+      for (const m of free) {
+        const dx = Math.max(0, Math.abs(bx - (m.x + m.w / 2)) - m.w / 2), dy = Math.max(0, Math.abs(by - (m.y + m.h / 2)) - m.h / 2);
+        const d = Math.hypot(dx, dy); // 0 = the line's centre is on the frame
+        if (d <= Math.max(4, 0.75 * Math.max(b.w, b.h))) pairs.push({ i, m, d });
+      }
+    });
+    pairs.sort((p, q) => p.d - q.d);
+    const doneL = new Set(), doneM = new Set();
+    for (const { i, m } of pairs) {
+      if (doneL.has(i) || doneM.has(m.id)) continue;
+      doneL.add(i); doneM.add(m.id);
+      parsed[i] = { ...parsed[i], x: m.x, y: m.y, w: m.w, h: m.h, marked: true, markIds: [m.id], autoMark: true };
+    }
+  }
+  // Sound effects the model didn't flag: Japanese lettering drawn on the art (ドドド, ガタッ, ギュッ) came back as kind
+  // "art" - or even kind "sfx" - without "sfx": true, and stayed translated with the SFX switch off (live report).
+  // Kana-only, short, on the art = drawn sound; dialogue in a bubble or a box is never touched.
+  for (const b of parsed) if (!b.sfx && looksSfx(b)) b.sfx = true;
   const merged = mergeBubbles(parsed);
   // Most lines stacked on one spot = the model didn't locate anything: let the queue ask again
   const spot = (b) => [b.x, b.y, b.w, b.h].map((v) => Math.round(v)).join(',');
@@ -908,7 +937,7 @@ let wakeTimer = null;
 async function enqueue(key, job, urgent, resolve, onDraft, tag) {
   // a twin request may have finished while we were getting here: its result is already in the cache
   const hit = (await chrome.storage.local.get(key))[key];
-  if (hit && !(hit.vi && job.noVi)) { resolve({ bubbles: hit.bubbles, glossary: job.glossary, ...(hit.vi && { vi: true }) }); return; }
+  if (hit && !(hit.vi && job.noVi)) { resolve({ bubbles: job.sfx === false ? hit.bubbles.filter((x) => !x.sfx && !looksSfx(x)) : hit.bubbles, glossary: job.glossary, ...(hit.vi && { vi: true }) }); return; }
   let w = waiters.get(key);
   if (!w) waiters.set(key, (w = new Set()));
   w.add({ resolve, onDraft, tag });
@@ -1018,7 +1047,8 @@ async function translate({ data, mime, w, h, url, context, glossary = '', site, 
   }
   const hit = (await chrome.storage.local.get(key))[key];
   // (a page stored as "already Vietnamese" is read again when you press "Vẫn dịch" on it)
-  if (hit && !(hit.vi && noVi)) return { bubbles: hit.bubbles, glossary, key, moves: hit.moves, ...(hit.vi && { vi: true }) }; // same page already translated by this model: no API call
+  // (pages cached before looksSfx: their unflagged drawn sounds are dropped here too when SFX is off)
+  if (hit && !(hit.vi && noVi)) return { bubbles: sfx ? hit.bubbles : hit.bubbles.filter((b) => !b.sfx && !looksSfx(b)), glossary, key, moves: hit.moves, ...(hit.vi && { vi: true }) }; // same page already translated by this model: no API call
   // the read pass alone (no polish model in it): reused when only the polish was lost (reload, error)
   const draftKey = 'd' + (await cacheKey(models[provider] + (sfx ? '' : '-sfx') + (part ? '+part' : ''), data)).slice(1);
   // numbered text blocks drawn on the image by the page (content.js grab): checked here, they come from a page
@@ -1043,6 +1073,20 @@ function seriesTurn(site, fn) {
 // onDraft(bubbles): called with the read pass's boxes as soon as they exist, before polish.
 // sfx=false drops the model's SFX-tagged bubbles before polish and before the draft is pushed,
 // so both paints and the cache agree on what the user asked to see.
+const KANA_SFX = /^[\p{Script=Katakana}\p{Script=Hiragana}ー〜~・…!?！？♪♡ッっ゛゜\s.。、,]+$/u;
+function looksSfx(b) {
+  if (b.kind === 'sfx') return true;
+  const src = String(b.src || '').trim();
+  const bare = src.replace(/\s+/g, '');
+  // short, or a long run of a few sounds repeated (ゴゴゴゴゴゴゴゴゴゴ)
+  return b.kind === 'art' && !!bare && (bare.length <= 12 || new Set(bare).size <= 4) && KANA_SFX.test(src) && /[\p{Script=Katakana}\p{Script=Hiragana}]/u.test(src);
+}
+
+// The numbered red frames drawn on the image (content.js grab): how the model must use them
+function markNoteFor(n) {
+  return `\n\nẢnh có ${n} khung đỏ đánh số (1-${n}) quanh những chỗ có thể là chữ. Khung và số đỏ KHÔNG phải chữ của truyện - không dịch chúng; có khung không chứa chữ (nét vẽ) - bỏ qua. Với mỗi mục: "marks" = số của (các) khung chứa chữ của mục đó (một bong bóng nằm trong 2 khung thì ghi cả 2); chữ không nằm trong khung nào thì "marks": [] và box_2d như thường. Vẫn ghi box_2d cho mọi mục.`;
+}
+
 // Most of the page's source lines (as the model read them, "src") already carry Vietnamese diacritics. Two
 // real lines at least: one "Á!" is not a chapter. SFX and 1-word lines prove nothing either way.
 // letters only Vietnamese writes: á é ó ã ê ô… are Spanish/Portuguese/French too ("¿Qué está…" is not Vietnamese)
@@ -1066,10 +1110,11 @@ async function translateJob(job, onDraft, release) {
       + '\nNếu chữ trong một vùng chỉ là phần tiếp của một câu ĐÃ CÓ trong danh sách trên, ghi lại ĐÚNG NGUYÊN VĂN câu đó vào "text" - không dịch lại, không tách ra một mẩu.'
     : context ? `Lời thoại trang trước (giữ xưng hô nhất quán):\n${context}` : 'Đây là trang đầu tiên.';
   // numbered text blocks (content.js): the model names the frame, the pixels give the position
-  const markNote = !part && marks.length ? `\n\nẢnh có ${marks.length} khung đỏ đánh số (1-${marks.length}) quanh những chỗ có thể là chữ. Khung và số đỏ KHÔNG phải chữ của truyện - không dịch chúng; có khung không chứa chữ (nét vẽ) - bỏ qua. Với mỗi mục: "marks" = số của (các) khung chứa chữ của mục đó (một bong bóng nằm trong 2 khung thì ghi cả 2); chữ không nằm trong khung nào thì "marks": [] và box_2d như thường. Vẫn ghi box_2d cho mọi mục.` : '';
+  const markNote = !part && marks.length ? markNoteFor(marks.length) : '';
   const prompt = (head ? head + '\n\n' : '') + where + markNote;
   const learn = !doPolish && !part && !!site; // polish off: a memory-only text call after the page (src/who needed)
-  const readJob = { ...pageJob(doPolish || learn, marks.length > 0, doPolish), fast: job.fastRead !== false }; // the "AI đọc ảnh nhanh" switch
+  // SFX off: the source text is needed to tell drawn sound from speech (looksSfx), recovery crops included
+  const readJob = { ...pageJob(doPolish || learn || !sfx, marks.length > 0, doPolish), fast: job.fastRead !== false }; // the "AI đọc ảnh nhanh" switch
   const call = () => P.translate(apiKey, model, { data, mime }, prompt, undefined, readJob);
   // Already read before (F5 / extension reload / a polish error mid-page): the image was paid for once,
   // reuse those lines and only redo the text-only polish - never send the image again.

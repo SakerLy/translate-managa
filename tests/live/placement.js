@@ -61,13 +61,13 @@ for (const file of files) {
   const fitted = fitBubbles(px, res.bubbles.map((b) => ({ ...b })));
   const separated = fitted.some((t) => t.fit) ? trimOverlaps(fitted) : fitted.slice();
   const erased = new Uint8Array(W * H), covered = new Uint8Array(W * H);
-  let xoa = 0, khoi = 0, chong = 0, boxArea = 0, outArea = 0;
+  let xoa = 0, khoi = 0, chong = 0, noi = 0, boxArea = 0, outArea = 0;
   const ratios = [];
   for (const t of separated) {
     const p = planLine(px, t, separated, blocks, [t.x, t.y, t.w, t.h], false);
     const [x, y, w, h] = p.box || [t.x, t.y, t.w, t.h];
-    const look = p.patch ? 'xoa' : t.kind === 'sfx' ? 'chong' : 'khoi';
-    if (look === 'xoa') xoa++; else if (look === 'khoi') khoi++; else chong++;
+    const look = p.patch ? 'xoa' : p.float ? 'noi' : t.kind === 'sfx' ? 'chong' : 'khoi';
+    if (look === 'xoa') xoa++; else if (look === 'khoi') khoi++; else if (look === 'noi') noi++; else chong++;
     if (p.patch) {
       const c = p.patch, X0 = c.x / 100 * W, Y0 = c.y / 100 * H, sx = c.w / 100 * W / c.pw, sy = c.h / 100 * H / c.ph;
       for (let j = 0; j < c.ph; j++) for (let i = 0; i < c.pw; i++) if (c.data[(j * c.pw + i) * 4 + 3]) {
@@ -96,11 +96,11 @@ for (const file of files) {
   const inkGot = ink.filter((_, i) => got[i]).flat();
   const visible = inkGot.filter((i) => !erased[i] && !covered[i]).length;
   ratios.sort((a, z) => a - z);
-  rows.push({ model: path.basename(file).replace(/^result-|\.json$/g, ''), lines: separated.length, xoa, khoi, chong,
+  rows.push({ model: path.basename(file).replace(/^result-|\.json$/g, ''), lines: separated.length, xoa, khoi, noi, chong,
     boSot: got.filter((g) => !g).length, conThay: Math.round(visible / Math.max(1, inkGot.length) * 100), tran: Math.round(outArea / Math.max(1e-9, boxArea) * 100),
     coChu: ratios.length ? +ratios[ratios.length >> 1].toFixed(2) : 0, quaNho: ratios.filter((r) => r < 0.7).length });
 }
 console.table(rows);
 const sum = (k2) => rows.reduce((n, r) => n + r[k2], 0);
-console.log(`TỔNG ${rows.length} model: bỏ sót ${sum('boSot')}  xoá ${sum('xoa')}  khối ${sum('khoi')}  chồng ${sum('chong')}  còn thấy TB ${(sum('conThay') / rows.length).toFixed(1)}%  tràn TB ${(sum('tran') / rows.length).toFixed(1)}%  cỡ chữ TB ${(sum('coChu') / rows.length).toFixed(2)}  quá nhỏ ${sum('quaNho')}`);
+console.log(`TỔNG ${rows.length} model: bỏ sót ${sum('boSot')}  xoá ${sum('xoa')}  khối ${sum('khoi')}  nổi ${sum('noi')}  chồng ${sum('chong')}  còn thấy TB ${(sum('conThay') / rows.length).toFixed(1)}%  tràn TB ${(sum('tran') / rows.length).toFixed(1)}%  cỡ chữ TB ${(sum('coChu') / rows.length).toFixed(2)}  quá nhỏ ${sum('quaNho')}`);
 module.exports = { rows };

@@ -1272,7 +1272,61 @@ function clearOf([rx, ry, rw, rh], t, separated) {
 }
 // eslint-disable-next-line no-unused-vars
 function planLine(px, t, separated, blocks, box, user) {
-  const out = { patch: null, solid: null, box: null, limit: null, plain: false, deg: 0 };
+  const out = { patch: null, solid: null, box: null, limit: null, plain: false, deg: 0, float: false };
+  // A line the pixels couldn't confirm (kept: no lettering under the model's box) used to become an opaque block right
+  // there - on hair, a face, a panel border (live report: "Hộc…", "Ha…", "Ưa…" slabs over the art). Lettering close by
+  // that no other line holds - small bubbles the frames skip ("Fu…") count too - is where it belongs: planned there
+  // like any verified line. Nothing near: the text floats over the art without a slab (no source lettering under it,
+  // so nothing to cover). White text on a black panel the fit can't read keeps its panel (dark bg).
+  if (t.fit === 'kept' && !user && px && !t.rehomed) return rehome(px, t, separated, blocks, box, user, out);
+  const plan = planHere(px, t, separated, blocks, box, user, out);
+  // Not erased, not a panel over its lettering, and the box sits on the drawing (neither paper nor a plain black
+  // caption): the fit took art strokes for letters ("Hộc…", "Ha…" on hair beside the small "Fu…" bubbles they
+  // translate, "Ưa…" as a black slab, live Inbi na Doukutsu ch.4/7). Handled like an unconfirmed line.
+  // ...but only with no lettering under it: a block that covers real source text keeps covering it (floating text over
+  // unerased letters is text over text - page 4: source still visible 3.5% -> 4.1% without this check)
+  const here = plan.box || box, over = (k) => Math.max(0, Math.min(k.x + k.w, here[0] + here[2]) - Math.max(k.x, here[0])) * Math.max(0, Math.min(k.y + k.h, here[1] + here[3]) - Math.max(k.y, here[1]));
+  // (any block counts: short exclamations - "AH…", "Eh?" - are 3-5 strokes too; counting only 6+ moved blocks off them
+  // and their source showed, page 4: 3.5% -> 4.4%. So a black slab on a 3-stroke art speck, live "Ưa…", stays.)
+  const covering = blocks.some((k) => !k.faded && over(k) >= 0.3 * k.w * k.h);
+  // nothing under it to cover: on the art, or on light hair/gutter where a white block just hides the drawing
+  // ("Hộc…", "Ha…" beside their "Fu…" bubbles) - a black caption panel (dark, not art) keeps its panel
+  const m0 = /(\d+),\s*(\d+),\s*(\d+)/.exec(t.bg || ''), L0 = m0 ? 0.299 * m0[1] + 0.587 * m0[2] + 0.114 * m0[3] : 255;
+  if (!plan.patch && !plan.solid && !plan.float && !user && px && !t.rehomed && !covering && (L0 >= 60 || onArt(px, here))) return rehome(px, t, separated, blocks, box, user, { patch: null, solid: null, box: null, limit: null, plain: false, deg: 0, float: false });
+  return plan;
+}
+// Share of light paper and of near-black in a box: neither mostly = the drawing.
+function onArt(px, [x, y, w, h]) {
+  const { width: W, height: H, data } = px;
+  let n = 0, light = 0, dark = 0;
+  for (let yy = Math.floor(y / 100 * H); yy < (y + h) / 100 * H; yy += 3) for (let xx = Math.floor(x / 100 * W); xx < (x + w) / 100 * W; xx += 3) {
+    if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue;
+    const i = (yy * W + xx) * 4, L = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+    n++; if (L > 200) light++; else if (L < 50) dark++;
+  }
+  return n > 0 && light < 0.6 * n && dark < 0.85 * n;
+}
+function rehome(px, t, separated, blocks, box, user, out) {
+  {
+    const m = /(\d+),\s*(\d+),\s*(\d+)/.exec(t.bg || ''), L = m ? 0.299 * m[1] + 0.587 * m[2] + 0.114 * m[3] : 255;
+    const ov = (k, u) => Math.max(0, Math.min(k.x + k.w, u.x + u.w) - Math.max(k.x, u.x)) * Math.max(0, Math.min(k.y + k.h, u.y + u.h) - Math.max(k.y, u.y));
+    const cx = t.x + t.w / 2, cy = t.y + t.h / 2;
+    const near = blocks.filter((k) => !k.faded && k.n >= 3 && !separated.some((u) => u !== t && ov(k, u) >= 0.3 * k.w * k.h))
+      .map((k) => ({ k, d: Math.hypot(Math.max(0, Math.abs(cx - (k.x + k.w / 2)) - k.w / 2), Math.max(0, Math.abs(cy - (k.y + k.h / 2)) - k.h / 2)) }))
+      .filter((p) => p.d <= Math.max(4, 0.6 * Math.max(t.w, t.h))).sort((p, q) => p.d - q.d)[0];
+    if (near) {
+      const k = near.k, t2 = { ...t, x: k.x, y: k.y, w: k.w, h: k.h, core: [k.x, k.y, k.w, k.h], full: undefined, fit: 'block', rehomed: true }; // rehomed: moved once, never again
+      const r = planLine(px, t2, separated.map((u) => (u === t ? t2 : u)), blocks, [k.x, k.y, k.w, k.h], user);
+      if (!r.box) { r.box = [k.x, k.y, k.w, k.h]; if (r.limit === null) r.limit = r.box; }
+      return r;
+    }
+    // white text on a plain black caption the fit can't read: its panel stays; anywhere else no slab over the art
+    const under = blocks.some((k) => !k.faded && Math.max(0, Math.min(k.x + k.w, box[0] + box[2]) - Math.max(k.x, box[0])) * Math.max(0, Math.min(k.y + k.h, box[1] + box[3]) - Math.max(k.y, box[1])) >= 0.3 * k.w * k.h);
+    if (!under && (L >= 60 || onArt(px, box))) { out.float = true; out.limit = box; return out; }
+  }
+  return planHere(px, t, separated, blocks, box, user, out);
+}
+function planHere(px, t, separated, blocks, box, user, out) {
   const lum = /(\d+),\s*(\d+),\s*(\d+)/.exec(t.bg || '');
   const toned = lum && (() => { const v = 0.299 * lum[1] + 0.587 * lum[2] + 0.114 * lum[3]; return v > 70 && v < 190; })();
   let solid = null;
@@ -1372,10 +1426,9 @@ function planLine(px, t, separated, blocks, box, user) {
         // checks): the text still gets the paper around its letters instead of only the letters' own box
         if (!n && !seeThrough && !user && t.kind !== 'art' && t.kind !== 'sfx') {
           const room = roomAround(px, t.core || [t.x, t.y, t.w, t.h]);
-          if (room) {
-            const r = clearOf(room, t, separated);
-            if (r[2] * r[3] > box[2] * box[3]) { box = r; out.box = box; out.limit = r; }
-          }
+          // ...and that room is also the hard edge: a box bigger than it (the model's, or a fitted one spilling over the
+          // outline) is pulled in, and nothing later may grow it past (live report: the overlay spilling out of the bubble)
+          if (room) { box = clearOf(room, t, separated); out.box = box; out.limit = box; }
         }
       }
     } catch { /* keep the coloured block */ }
@@ -1395,7 +1448,7 @@ function planLine(px, t, separated, blocks, box, user) {
       else if (ucy > scy) y1 = Math.min(y1, u.y); else y0 = Math.max(y0, u.y + u.h);
     }
     box = [x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0)];
-    out.solid = box; out.box = box; out.limit = false;
+    out.solid = box; out.box = box; out.limit = box; // the panel covers the lettering, it never grows over the art
   }
   if (!out.patch && !solid && t.core && t.fit !== 'kept' && !user) {
     const [cx, cy, cw, ch] = t.core, px2 = Math.min(1.2, cw * 0.06), py2 = Math.min(1, ch * 0.08);
@@ -1424,6 +1477,9 @@ function planLine(px, t, separated, blocks, box, user) {
     const nw = w2 / IW * 100, nh = h2 / IH * 100;
     box = [bx + (bw - nw) / 2, by + (bh - nh) / 2, nw, nh]; out.box = box; out.limit = false; out.deg = deg;
   }
+  // No edge known yet: the box as placed is the edge - the readability widening and the page-wide size matching grew
+  // boxes past their bubble (live report). A turned or banded box keeps no limit (its shape is its own).
+  if (out.limit === null && !user) out.limit = box;
   return out;
 }
 
@@ -1445,7 +1501,9 @@ function roomAround(px, core) {
   let paper = 0, seen = 0;
   for (let y = y0; y < y1; y += 2) for (const x of [Math.max(0, x0 - 3), Math.min(W - 1, x1 + 2)]) { seen++; if (lum(x, y) > 200) paper++; }
   if (paper < 0.6 * seen) return null;
-  const grow = Math.round(Math.min(0.1 * Math.min(W, H), 0.8 * Math.max(x1 - x0, y1 - y0)));
+  // 0.2x the lettering per side (page 4, 17 models: 0.8x spilled 9.4% of box area outside the bubbles, 0.2x 7.5%;
+  // shorter rays made text too small: 0.1x -> 20 lines too small vs 15)
+  const grow = Math.round(Math.min(0.1 * Math.min(W, H), 0.2 * Math.max(x1 - x0, y1 - y0)));
   const dark = (x, y) => lum(x, y) < 150;
   const ray = (sx, sy, dx, dy) => {
     let d = 0;
@@ -1463,4 +1521,15 @@ function roomAround(px, core) {
   const keep = (d) => Math.max(0, Math.round(d * 0.85) - 2);
   const rx0 = x0 - keep(l), ry0 = y0 - keep(t), rx1 = x1 + keep(r), ry1 = y1 + keep(b);
   return [rx0 / W * 100, ry0 / H * 100, (rx1 - rx0) / W * 100, (ry1 - ry0) / H * 100];
+}
+
+// The numbered red frames drawn on the copy of the page the model reads (content.js grab): the model names the
+// frame for each line and the line is placed on that frame, not on the box it guessed. Top to bottom, right to left
+// (manga reading order); at most 40.
+// eslint-disable-next-line no-unused-vars
+// Per block of lettering, not grouped per bubble: grouping blocks with only paper between them merged neighbouring
+// bubbles and put lines on the wrong one (gemini flash-lite, pages 4+5: 24/24 lines right per block, 19/21 grouped).
+function pageMarks(px) {
+  return textBlocks(px).filter((t) => t.n >= 6 && !t.faded)
+    .sort((a, z) => a.y - z.y || z.x - a.x).slice(0, 40).map((t, i) => ({ id: i + 1, x: t.x, y: t.y, w: t.w, h: t.h }));
 }
