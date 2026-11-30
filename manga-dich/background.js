@@ -217,6 +217,7 @@ async function polish(provider, key, model, bubbles, context, glossary = '', job
     if (!Array.isArray(lines) || lines.length !== bubbles.length || lines.some((l) => typeof l !== 'string' || !l.trim())) return { bubbles, glossary: g, names, chars };
     return { bubbles: bubbles.map((b, i) => ({ ...b, text: lines[i].trim() })), glossary: g, names, chars };
   } catch (e) {
+    if (e?.restart) throw e; // the model was changed: not a polish failure, the page starts over
     return { bubbles, glossary: null, failed: String(e?.message || e) };
   }
 }
@@ -264,14 +265,40 @@ function resetSeconds(msg) {
   return s > 0 && s <= 300 ? Math.max(1, s) : 0;
 }
 
+// Changing the model (or provider, key, base URL, polish model) in the settings: every call still running with the old
+// one is cut and every page queued for it is handed back to be translated again (live report: after switching models
+// without reloading, pages kept calling the old one - its slow calls held both queue slots, retried 3 times, and the
+// next pages never translated or timed out). settingsGen tells a job's later steps that its settings are gone.
+let settingsAbort = null, settingsGen = 0; // made on first use (the test sandboxes have no AbortController)
+const restartErr = () => Object.assign(new Error('Đã đổi model trong Cài đặt - đang dịch lại bằng model mới'), { restart: true });
+const callSignal = (secs) => {
+  if (typeof AbortController === 'undefined' || !AbortSignal.any) return { ctl: { signal: { aborted: false } }, signal: AbortSignal.timeout(secs * 1000) };
+  const ctl = (settingsAbort ||= new AbortController());
+  return { ctl, signal: AbortSignal.any([AbortSignal.timeout(secs * 1000), ctl.signal]) };
+};
+const MODEL_KEYS = ['provider', 'models', 'keys', 'bases', 'polishModels'];
+chrome.storage?.onChanged?.addListener((ch, area) => {
+  if (area !== 'local' || !MODEL_KEYS.some((k) => k in ch)) return;
+  settingsGen++;
+  settingsAbort?.abort();
+  settingsAbort = null; // the next call gets a fresh one
+  for (const p of pending.splice(0)) {
+    const w = waiters.get(p.key);
+    waiters.delete(p.key);
+    w?.forEach((f) => f.resolve({ error: restartErr().message, restart: true }));
+  }
+});
+
 async function api(url, init) {
   const secs = init.timeoutS ?? TIMEOUT_S;
   const resets = init.resetLeft ?? 2; // sleeps through quota countdowns still allowed for this call
   for (let tries = 0; ; tries++) {
     let res;
+    const { ctl, signal } = callSignal(secs);
     try {
-      res = await fetch(url, { ...init, signal: AbortSignal.timeout(secs * 1000) });
+      res = await fetch(url, { ...init, signal });
     } catch (e) {
+      if (ctl.signal.aborted) throw restartErr();
       if (e.name === 'TimeoutError') throw new Error(`Model không trả lời sau ${secs} giây - chọn model nhanh hơn trong Cài đặt.`);
       throw new Error('Không kết nối được tới API: ' + e.message);
     }
@@ -282,7 +309,7 @@ async function api(url, init) {
     try { raw = JSON.parse(raw)?.error?.message || raw; } catch { /* plain text */ }
     const errMsg = [body?.error?.message || body?.msg || '', typeof raw === 'string' ? raw.slice(0, 300) : ''].filter(Boolean).join(': ');
     const wait = resetSeconds(errMsg);
-    if (wait && tries < resets) { await new Promise((r) => setTimeout(r, (wait + 2) * 1000)); continue; }
+    if (wait && tries < resets) { await new Promise((r) => setTimeout(r, (wait + 2) * 1000)); if (ctl.signal.aborted) throw restartErr(); continue; }
     const err = new Error(errMsg || 'HTTP ' + res.status);
     // still blocked after sleeping its windows: the queue retrying would sleep them all over again (9 calls
     // for one persistent quota error, ~22 minutes with a 110s window) - fail now instead
@@ -298,9 +325,11 @@ async function api(url, init) {
 async function apiStream(url, init, pick, onText) {
   const secs = init.timeoutS ?? TIMEOUT_S;
   let res;
+  const { ctl, signal } = callSignal(secs);
   try {
-    res = await fetch(url, { ...init, signal: AbortSignal.timeout(secs * 1000) });
+    res = await fetch(url, { ...init, signal });
   } catch (e) {
+    if (ctl.signal.aborted) throw restartErr();
     if (e.name === 'TimeoutError') throw new Error(`Model không trả lời sau ${secs} giây - chọn model nhanh hơn trong Cài đặt.`);
     throw new Error('Không kết nối được tới API: ' + e.message);
   }
@@ -334,6 +363,7 @@ async function apiStream(url, init, pick, onText) {
       if (grew) try { onText(text); } catch { /* a preview must never break the read */ }
     }
   } catch (e) {
+    if (ctl.signal.aborted) throw restartErr();
     if (e.name === 'TimeoutError') throw new Error(`Model không trả lời sau ${secs} giây - chọn model nhanh hơn trong Cài đặt.`);
     throw e;
   }
@@ -1002,6 +1032,12 @@ async function run(item) {
     w?.forEach((f) => f.resolve(res));
   } catch (e) {
     running.delete(key); released.delete(key);
+    if (e.restart || job.gen !== settingsGen) { // settings changed under it: no retry with the old model
+      const w = waiters.get(key);
+      waiters.delete(key);
+      w?.forEach((f) => f.resolve({ error: restartErr().message, restart: true }));
+      return;
+    }
     job.tries = e.sleptThrough ? Q_TRIES : (job.tries || 0) + 1;
     if (job.tries < Q_TRIES) {
       // flaky answer (broken JSON, HTTP 524, a 200-wrapped gateway error): retry with backoff, but
@@ -1053,7 +1089,7 @@ async function translate({ data, mime, w, h, url, context, glossary = '', site, 
   const draftKey = 'd' + (await cacheKey(models[provider] + (sfx ? '' : '-sfx') + (part ? '+part' : ''), data)).slice(1);
   // numbered text blocks drawn on the image by the page (content.js grab): checked here, they come from a page
   const okMarks = Array.isArray(marks) && !part ? marks.filter((m) => m && Number.isInteger(m.id) && ['x', 'y', 'w', 'h'].every((k) => Number.isFinite(m[k]))).slice(0, 40) : [];
-  const job = { key, draftKey, size: w > 0 && h > 0 ? { w, h } : null, data, mime, context, glossary, site, seriesLabel, provider, base: bases[provider], model: models[provider], polishModel, apiKey: keys[provider], doPolish, sfx, part, marks: okMarks, noVi, stream, fastRead };
+  const job = { key, draftKey, size: w > 0 && h > 0 ? { w, h } : null, data, mime, context, glossary, site, seriesLabel, provider, base: bases[provider], model: models[provider], polishModel, apiKey: keys[provider], doPolish, sfx, part, marks: okMarks, noVi, stream, fastRead, gen: settingsGen };
   return new Promise((resolve) => enqueue(key, job, urgent, (r) => resolve(r?.error ? r : { ...r, key }), onDraft, tag || draftPort));
 }
 
@@ -1139,7 +1175,9 @@ async function translateJob(job, onDraft, release) {
     if (list.length) onDraft(list, true);
   } : undefined;
   const read = async () => shiftByLearnt(notEcho(parseBubbles(await (shown || !preview ? call() : P.translate(apiKey, model, { data, mime }, prompt, undefined, readJob, preview)), size, marks)), provider + '/' + model, part);
+  const live = () => { if (job.gen !== undefined && job.gen !== settingsGen) throw restartErr(); }; // settings changed: stop here
   let bubbles = saved ? saved.bubbles : await read();
+  live();
   if (!saved) {
   // a page that clearly has text but came back with zero boxes is a model flake (seen with gpt-5.6-sol,
   // 1 run in 7): one retry, not a loop - a genuinely textless page pays a second call instead of lying.
@@ -1165,6 +1203,7 @@ async function translateJob(job, onDraft, release) {
     if (draftKey) await chrome.storage.local.remove(draftKey).catch(() => {});
     return { bubbles: [], glossary, vi: true };
   }
+  live();
   onDraft?.(bubbles);
   if (doPolish) release?.(); // the image is read: only the text-only polish is left
   let g = glossary;
@@ -1196,6 +1235,7 @@ async function translateJob(job, onDraft, release) {
     // học hỏi tích lũy: gộp bảng xưng hô + tên riêng của trang này vào memory của site
     await learnFromPage(site, { ...mem, label: seriesLabel || mem.label }, g, names, chars).catch(() => {});
   });
+  live(); // a polish that finished with the old model after a switch: not cached under the new settings' page
   await cachePut(key, bubbles);
   if (draftKey && doPolish) await chrome.storage.local.remove(draftKey).catch(() => {});
   // not awaited: the page shows now; the notebook is written in series order behind it

@@ -124,6 +124,7 @@ Mọi thay đổi đáng chú ý của Manga Dịch. Định dạng theo [Keep a
 - Bảng xưng hô bị nhồi cả khối trí nhớ khi lượt trau chuốt không trả bảng mới.
 
 **Ổn định và hiệu năng**
+- Đổi model (hoặc nhà cung cấp, API key, Base URL, model trau chuốt) khi trang đang dịch mà không tải lại: các trang vẫn gọi model cũ - lượt gọi chậm của nó chiếm cả hai chỗ trong hàng đợi, lỗi thì thử lại 3 lần cũng bằng model cũ, nên các trang sau không dịch hoặc báo hết giờ. Giờ đổi cài đặt là: lượt gọi đang chạy với model cũ bị huỷ ngay, trang đang chờ được trả lại, và các trang đó cùng trang đang báo lỗi tự dịch lại bằng model mới.
 - Giật lag khi dịch: tổng thời gian treo trang từ 9,5 giây còn 0,8 giây trên cùng một trang.
 - Hết lượt "Reset after…" viết hoa / "try again in 18s" không được chờ; hết lượt kéo dài bị chờ chồng (9 lần gọi còn 3).
 - Model "suy nghĩ" kèm `<think>`/câu dẫn trước JSON, câu trả lời bị cắt giữa chừng.

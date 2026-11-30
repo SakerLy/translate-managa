@@ -481,6 +481,13 @@
     };
     cancelBtn.onclick = (e) => { e.stopPropagation(); o.cancel(); };
     o.say = (text) => { if (!o.cancelled) { status.replaceChildren(text, cancelBtn); el.append(status); } };
+    // drop this page's overlay and flag so next() picks it again ("Thử lại", a model switch, a failed page retried)
+    const again = () => {
+      const k = overlays.indexOf(o); // -1 if the reader already dropped this page; splice(-1) would hit another page
+      if (k >= 0) overlays.splice(k, 1);
+      o.el.remove(); delete img.dataset.mdDone; pump();
+    };
+    o.again = again;
     // Not sent to the AI (no text on the page, or the chapter is already Vietnamese): a small badge with an override.
     o.skip = (text, onForce) => {
       img.dataset.mdDone = 'skip'; // not '1': "Vẫn dịch" must be able to retry it
@@ -822,6 +829,8 @@
       }).catch(() => {});
       const res = await final;
       if (o.cancelled) return;
+      // the model was changed in the settings while this page waited for the old one: translate it again, quietly
+      if (res.restart) { again(); return; }
       if (res.error) throw new Error(res.error);
       if (res.vi) { // the model read Vietnamese: this page stays as it is, and so does the rest of the chapter
         const ch = o.chapter;
@@ -984,12 +993,8 @@
       const retry = document.createElement('button');
       retry.className = 'md-retry';
       retry.textContent = 'Thử lại';
-      // drop this page's overlay and flag so next() picks it again (covers timeouts too)
-      retry.onclick = () => {
-        const k = overlays.indexOf(o); // -1 if the reader already dropped this page; splice(-1) would hit another page
-        if (k >= 0) overlays.splice(k, 1);
-        o.el.remove(); delete img.dataset.mdDone; pump();
-      };
+      retry.onclick = again; // covers timeouts too
+      o.failed = true;
       status.append(retry);
       el.replaceChildren(status);
       if (overlays.includes(o)) img.dataset.mdDone = 'err'; // no auto-retry loop; the button (or popup) retries
@@ -1099,6 +1104,9 @@
     if (ch.textOnly) window.__md.textOnly = ch.textOnly.newValue ?? true;
     if (ch.recover) window.__md.recover = ch.recover.newValue ?? true;
     if (ch.skipVi) window.__md.skipVi = ch.skipVi.newValue ?? true;
+    // a new model / key / provider: pages that failed with the old one try again with it (the worker hands back the
+    // ones still waiting on the old model by itself, see background.js settingsAbort)
+    if (['provider', 'models', 'keys', 'bases', 'polishModels'].some((k) => k in ch)) for (const o of overlays.slice()) if (o.failed && !o.busy) o.again();
     if (ch.ahead) { AHEAD = ch.ahead.newValue ?? 2; pump(); }
   });
   // small self-dismissing notice instead of alert(): never blocks the page; silent on auto-started sites
