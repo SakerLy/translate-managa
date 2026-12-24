@@ -138,20 +138,20 @@ console.log('prompt rules OK');
   vm.runInContext(R('manga-dich/background.js'), c);
   const call = (m) => new Promise((res) => listener(m, null, res));
   const ask = (d) => call({ type: 'translate', data: d, mime: 'image/jpeg', draftPort: 'tag-' + d });
-  const pages = [ask('P1'), ask('P2')];
-  await new Promise((r) => setTimeout(r, 100)); // QMAX=2: P1, P2 take both slots…
+  const pages = [ask('P1'), ask('P2'), ask('P2b')];
+  await new Promise((r) => setTimeout(r, 100)); // QMAX=3: these take every slot…
   pages.push(ask('P3'));
   await new Promise((r) => setTimeout(r, 100)); // …so P3 waits in the queue
   const t0 = Date.now();
   const res = await call({ type: 'cancel', tag: 'tag-P3' });
   assert.equal(res.cancelled, 1, 'one waiter cancelled');
-  const p3 = await pages[2];
+  const p3 = await pages[3];
   assert.equal(p3.error, 'Đã huỷ', 'cancelled page answers with Đã huỷ');
   assert.ok(Date.now() - t0 < 200, 'answered immediately, not after the running calls');
   const [p1, p2] = await Promise.all(pages.slice(0, 2));
   assert.equal(p1.bubbles[0].text, 'Ừ'); assert.equal(p2.bubbles[0].text, 'Ừ');
   await new Promise((r) => setTimeout(r, 1700));
-  assert.equal(calls, 2, 'the cancelled page never reached the API');
+  assert.equal(calls, 3, 'the cancelled page never reached the API');
   console.log('cancel OK');
 })().then(() => {
 // ---------- memory per series: two series on one site never share a glossary ----------

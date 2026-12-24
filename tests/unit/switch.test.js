@@ -23,9 +23,9 @@ const job = (key) => ({ key, glossary: '', gen: vm.runInContext('settingsGen', c
 
 (async () => {
   const got = {};
-  for (const k of ['p1', 'p2', 'p3', 'p4']) enqueue(k, job(k), false, (r) => { got[k] = r; });
+  for (const k of ['p1', 'p2', 'p2b', 'p3', 'p4']) enqueue(k, job(k), false, (r) => { got[k] = r; });
   await tick();
-  assert.deepEqual(started, ['p1', 'p2'], 'two slots busy with the old model');
+  assert.deepEqual(started, ['p1', 'p2', 'p2b'], 'every slot busy with the old model');
 
   // the reader picks another model
   changed({ models: { newValue: { gemini: 'new-model' } } }, 'local');
@@ -38,7 +38,7 @@ const job = (key) => ({ key, glossary: '', gen: vm.runInContext('settingsGen', c
   await tick();
   assert.equal(got.p1?.restart, true, 'failed after the switch: restart, not an error page');
   await new Promise((r) => setTimeout(r, 50));
-  assert.deepEqual(started, ['p1', 'p2'], 'nothing more sent to the old model');
+  assert.deepEqual(started, ['p1', 'p2', 'p2b'], 'nothing more sent to the old model');
   console.log('switch OK');
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });

@@ -2,12 +2,15 @@
 // next few pages, up to MAX_PARALLEL requests at a time, and picks up new pages as you flip/scroll.
 // No innerHTML anywhere: MangaDex enforces Trusted Types, which makes innerHTML assignments throw.
 (() => {
-  const MAX_PARALLEL = 3; // requests in flight; the background queues and throttles the actual API calls
+  const MAX_PARALLEL = 4; // pages whose text is not up yet; the background queues and throttles the actual API calls
   // pages past the last visible one to translate in advance (setting "ahead", 0-10): hidden preloaded pages
   // of a single-page reader and the next pages of a long strip alike
   let AHEAD = 0; // until the setting arrives (async): the first pick must not run ahead of what you allowed
 
   if (window.__md) {
+    // An auto-translated site starts again at every chapter or page change: that is not you pressing the button. What you
+    // stopped stays stopped, a page you cancelled is not paid for.
+    if (window.__mdQuiet) { if (!window.__md.held?.()) window.__md.resume(true); return window.__md.pump(); }
     // Button/shortcut pressed again: resume if stopped, retry pages that failed or were cancelled, look for work.
     // A manual press binds translation to the series on screen now (a new series needs its own press).
     window.__md.resume(true);
@@ -29,7 +32,12 @@
   // ("Uncaught Error: Extension context invalidated", live report), which .catch() can't swallow
   const alive = () => { try { return !!chrome.runtime?.id; } catch { return false; } };
   const quiet = (m) => { if (alive()) try { chrome.runtime.sendMessage(m).catch(() => {}); } catch { /* gone */ } };
-  const lineKey = (t) => String(t || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+  const lineKey = (t) => String(t || '').toLowerCase().replace(/[^\p{L}\p{N}#]+/gu, ''); // "#": spot() in content.js
+  // Where a line was dragged is kept by its words; the second "Hả?" of a page is "Hả?#2", or both went to one spot.
+  // shortcut: rewording the first of two equal lines forgets the second one's spot, give lines an id if that is reported
+  const number = (list) => { const seen = new Map(); for (const t of list) { const k = lineKey(t.text); seen.set(k, t.n = (seen.get(k) || 0) + 1); } return list; };
+  const spot = (t) => (t.n > 1 ? t.text + '#' + t.n : t.text);
+  const tagged = (list) => list.map((b, idx) => ({ idx, ...b })); // its place in the worker's list, kept through every fit and copy
   const series = () => (typeof mdSeries === 'function' ? mdSeries() : { key: SITE, label: SITE });
   // The page's own answer, or - when it only knows the site - the site's API (MangaDex: chapter -> series),
   // cached per chapter URL so every page of a chapter asks once
@@ -47,7 +55,10 @@
   // Chapters already in Vietnamese are never sent to the AI (live request: no paid call for nothing). MangaDex
   // says so in its chapter API (free); anywhere else the first page the model reads tells (background viPage) and
   // the rest of the chapter is skipped. "Vẫn dịch" on one page lets the whole chapter through.
-  const chapterOf = () => location.pathname.replace(/\/\d+\/?$/, ''); // /chapter/<id>/5 -> /chapter/<id>
+  // /chapter/<id>/5 -> /chapter/<id>, but /read/alpha/12 is chapter 12: only a page number after a chapter goes, or one
+  // Vietnamese chapter made the whole series count as Vietnamese
+  const pathOf = () => location.pathname.replace(/\/\d+\/?$/, '');
+  const chapterOf = () => (/\/(chapters?|chap|ch|episodes?|ep)\/[^/]+$|[/_-](chapters?|chap|ch|episodes?|ep)[-_.]?\d[^/]*$|\/(\d+([._-]\d+)*|[0-9a-f-]{36})$/i.test(pathOf()) ? pathOf() : location.pathname);
   const viChapters = new Set(), viForced = new Set(), langByChapter = new Map();
   const chapterVi = async () => {
     const ch = chapterOf();
@@ -136,9 +147,15 @@
     for (let i = overlays.length - 1; i >= 0; i--) {
       const o = overlays[i];
       if (!o.img.isConnected || srcOf(o.img) !== o.src) { // page changed (reader reused the <img>)
-        o.el.remove(); overlays.splice(i, 1); delete o.img.dataset.mdDone; continue;
+        o.el.remove(); overlays.splice(i, 1); delete o.img.dataset.mdDone;
       }
-      const r = o.img.getBoundingClientRect();
+    }
+    const rects = overlays.map((o) => o.img.getBoundingClientRect()); // all read before any is written: no layout per page
+    for (const [i, o] of overlays.entries()) {
+      const r = rects[i];
+      const far = r.bottom < -2 * innerHeight || r.top > 3 * innerHeight || r.right < -2 * innerWidth || r.left > 3 * innerWidth;
+      if (o.px && o.settled !== false && !o.busy && (!r.width || far)) o.px = null; // pixels()
+      if (o.stale && r.width && !far) { o.stale = false; o.redraw?.(); }
       o.el.style.display = r.width ? '' : 'none';
       Object.assign(o.el.style, { left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' });
       if (r.width && o.fitW !== r.width) { o.fitW = r.width; o.el.querySelectorAll('.md-b').forEach(fit); harmonize(o.el); } // refit only on resize
@@ -203,11 +220,11 @@
     // a box with a known edge (its bubble, its lettering's room) never grows past it: the text goes a size smaller
     // instead (live report: "lớp phủ tràn ra bên ngoài")
     if (b.dataset.limit) {
-      for (let s = parseFloat(b.style.fontSize) - 1; s >= 5 && !fits(b); s--) {
+      for (let s = parseFloat(b.style.fontSize) - 1; s >= 8 && !fits(b); s--) {
         b.style.fontSize = s + 'px';
         if (b.classList.contains('shaped')) { const lines = shapeAt(b, s); if (lines) b.textContent = lines.join('\n'); else { b.classList.remove('shaped'); b.textContent = b.dataset.raw; } }
       }
-      return;
+      if (fits(b)) return; // at 8px and still too long: past the edge beats unreadable
     }
     const P = b.parentElement, pw = P.clientWidth, ph = P.clientHeight;
     if (!pw || !ph) return;
@@ -254,7 +271,10 @@
     unclip(b);
   };
 
-  const grab = (src, w, h) => {
+  // The page's pixels at the size everything is measured at. ~7 MB each: a long chapter kept every page's copy (40 pages
+  // = 280 MB), so place() drops them far from the screen and pixels() reads them again when a line is dragged or redrawn.
+  const pixels = (o) => (o.px ||= o.clean && grab(o.clean, o.clean.naturalWidth, o.clean.naturalHeight, true).px);
+  const grab = (src, w, h, only) => {
     // Claude's useful max edge. Small scans are scaled UP to it (at most 1.6x), as an editor would before working
     // on them: on a 650x924 page (live MangaDex 6b101d55/5) "OUCH!" was 10px of hair-thin strokes the pixel fit
     // could not verify, and the model reads small lettering better on a bigger image too.
@@ -266,6 +286,7 @@
     g.drawImage(src, 0, 0, c.width, c.height);
     // pixels stay in the page (for fitBubbles); only the JPEG goes to the worker. Throws on a tainted canvas.
     const px = g.getImageData(0, 0, c.width, c.height);
+    if (only) return { px };
     // Numbered text blocks (the way open-source translators work: they find the text, the model only reads it).
     // Lettering the pixels already found gets a thin red frame and a number on the copy the model sees - never on
     // `px` - and the model names the number for each line, so those lines land exactly where the lettering is
@@ -287,9 +308,9 @@
   // white blocks with tiny text). The worker may fetch any host, so it hands back the bytes and the page
   // redraws them from a data: URL, which never taints. `clean` is the copy later crops are cut from.
   // One page, one lettering size (real report: "to nhỏ bất thường không đồng nhất"). After every box has
-  // its own best size, plain dialogue is pulled toward the page's median: anything above 1.15x comes down,
-  // anything under 0.85x gets its box widened (twice at most) to climb back up. Styled text (shout, whisper,
-  // captions) keeps its deliberate difference.
+  // its own best size, plain dialogue takes one size that most boxes hold: bigger ones come down to it, smaller ones get
+  // their box widened (twice at most) to climb up to it. (A band of 0.85-1.15x around the median still showed 18px beside
+  // 23px in one bubble.) Lettering clearly bigger or smaller in the original, and styled text, keeps its difference.
   const grow = (b, k) => {
     const [x, y, w, h] = JSON.parse(b.dataset.box || '[0,0,0,0]');
     const n = (+b.dataset.grownK || 1) * k, w2 = Math.min(100, w * n), h2 = Math.min(100, h * Math.sqrt(n));
@@ -302,13 +323,15 @@
   };
   const harmonize = (el) => {
     const plain = [...el.querySelectorAll('.md-b')].filter((b) => (!b.dataset.style || b.dataset.style === 'narration') && !b.dataset.user); // your boxes keep your size
-    if (plain.length < 3) return;
-    const sizes = plain.map((b) => parseFloat(b.style.fontSize)).sort((a, z) => a - z);
-    const med = sizes[sizes.length >> 1];
+    if (plain.length < 2) return;
+    const lhs = plain.map((b) => +b.dataset.lh).filter(Boolean).sort((a, z) => a - z), lh = lhs[lhs.length >> 1];
+    const weight = (b) => { const r = b.dataset.lh / lh; return r >= 1.5 ? Math.min(r, 1.8) : r <= 0.65 ? 0.8 : 1; };
+    const sizes = plain.map((b) => parseFloat(b.style.fontSize) / weight(b)).sort((a, z) => a - z);
+    const size = sizes[Math.floor(sizes.length * 0.35)];
     for (const b of plain) {
-      const f = parseFloat(b.style.fontSize);
-      if (f > med * 1.15) { b.style.fontSize = Math.round(med * 1.15) + 'px'; continue; }
-      for (let i = 0; i < 2 && parseFloat(b.style.fontSize) < med * 0.85; i++) { grow(b, 1.2); search(b, 7, Math.round(med)); }
+      const want = Math.round(size * weight(b));
+      if (parseFloat(b.style.fontSize) > want) search(b, 7, want); // lines broken again for the size they are shown in
+      for (let i = 0; i < 2 && parseFloat(b.style.fontSize) < want * 0.95; i++) { grow(b, 1.2); search(b, 7, want); }
       unclip(b);
     }
   };
@@ -331,8 +354,8 @@
   // MAX_RECOVER crops a page; each is cached like a page, so F5 costs nothing.
   const MAX_RECOVER = 8; // one API call for all of them (stacked crops), so more is cheap
   const blockKey = (t) => Math.round(t.x) + ',' + Math.round(t.y);
-  async function recover(img, px, have, o, only) {
-    if (typeof textBlocks !== 'function') return [];
+  async function recover(img, have, o, only) {
+    if (typeof textBlocks !== 'function' || !pixels(o)) return [];
     // A block counts as translated only when a pixel-verified box covers most of it. A box that merely
     // touches it (the model merged two bubbles and parked the line next door, live Sangeki run: "VENDIÓ MI
     // PAPÁ LA MONTAÑA?" never re-read) or a blind box the pixels didn't confirm does not.
@@ -342,7 +365,7 @@
       const y = Math.max(0, Math.min(t.y + t.h, b.y + b.h) - Math.max(t.y, b.y));
       return x * y >= 0.6 * t.w * t.h;
     });
-    const missing = only || textBlocks(px).filter((t) => !t.faded && !covered(t)).sort((a, b) => b.n - a.n).slice(0, MAX_RECOVER);
+    const missing = only || textBlocks(o.px).filter((t) => !t.faded && !covered(t)).sort((a, b) => b.n - a.n).slice(0, MAX_RECOVER);
     if (!missing.length) return [];
     o.asked ||= new Set();
     for (const t of missing) o.asked.add(blockKey(t));
@@ -373,9 +396,9 @@
       // The page you are reading jumps the queue: without `urgent` its crop call went behind the pages queued
       // ahead of it and its missing bubbles appeared only after the next pages were done (user report). A "+"
       // press is always urgent. Judged now, not when the page started: you may have turned the page since.
-      const r0 = img.getBoundingClientRect(), urgent = !!only || (r0.width > 0 && r0.bottom > 0 && r0.top < innerHeight);
+      const r0 = img.getBoundingClientRect(), urgent = !!only || (r0.width > 0 && r0.bottom > 0 && r0.top < innerHeight && r0.right > 0 && r0.left < innerWidth);
       const r = await chrome.runtime.sendMessage({ type: 'translate', data: sheet.toDataURL('image/jpeg', 0.9).split(',')[1], mime: 'image/jpeg', w: sheet.width, h: sheet.height,
-        context: have.map((b) => b.text).join('\n'), glossary: window.__md.glossary, site: (o.series || series()).key, seriesLabel: (o.series || series()).label, part: true, tag: o.tag, urgent });
+        context: have.map((b) => b.text).join('\n'), site: (o.series || series()).key, seriesLabel: (o.series || series()).label, part: true, tag: o.tag, urgent });
       o.recoverError = r.error || ''; // the reader's "+" says why nothing came back
       if (!r.error && r.bubbles?.length) {
         // Each crop was cut around ONE detected block, so the block's own rectangle is where its translation
@@ -398,9 +421,9 @@
           if (!text) return [];
           const first = pick[0].b;
           return [{ x: t.x, y: t.y, w: t.w, h: t.h, text, ...(first.src && { src: pick.map((m) => m.b.src).join(' ') }),
-            ...(first.kind && { kind: first.kind }), ...(first.style && { style: first.style }), ...(first.sfx && { sfx: true }), rec: true }];
+            ...(first.kind && { kind: first.kind }), ...(first.style && { style: first.style }), ...(first.sfx && { sfx: true }), rec: r.key, idx: r.bubbles.indexOf(first) }];
         });
-        found = typeof fitBubbles === 'function' ? fitBubbles(px, placed, false) : placed;
+        found = typeof fitBubbles === 'function' ? fitBubbles(pixels(o), placed, false) : placed;
         // A crop of a false block (a blood smudge on a bandage, live GPT 6b101d55/5) got an invented line ("Tôi…")
         // drawn as a blob over a face. On light paper real lettering is always verified by the fit; a recovered
         // line with no letters under it there came from nothing. (On dark art white text can't be verified: kept.)
@@ -433,23 +456,35 @@
       pages.push(i); rects.push(r);
     }
     const vh = innerHeight;
-    const onScreen = (r) => r.width && r.bottom > 0 && r.top < vh;
+    const onScreen = (r) => r.width && r.bottom > 0 && r.top < vh && r.right > 0 && r.left < innerWidth; // side by side readers too
     let cur = -1;
     rects.forEach((r, i) => { if (onScreen(r)) cur = i; }); // last page on screen
+    // a page translated in advance needs its image: readers that load images late only fetched it once you were nearly there
+    if (cur >= 0 && AHEAD) {
+      const all = [...document.images], at = all.indexOf(pages[cur]) + 1;
+      for (const i of all.slice(at, at + AHEAD)) if (i.loading === 'lazy') i.loading = 'eager';
+    }
     let best = null;
     pages.forEach((img, idx) => {
-      if (img.dataset.mdDone) return;
       const r = rects[idx];
       let s = null;
       if (onScreen(r)) s = 0;
       else if (cur >= 0 && idx > cur && idx <= cur + AHEAD) s = idx - cur + (r.width ? 0.5 : 0.6);
-      else if (r.width && AHEAD && r.bottom <= 0 && r.bottom > -vh) s = 1 + AHEAD; // just above: scrolling back
+      else if (r.width && AHEAD && r.right > 0 && r.left < innerWidth && r.bottom <= 0 && r.bottom > -vh) s = 1 + AHEAD; // just above: scrolling back
+      if (img.dataset.mdDone) {
+        // asked for already, no text yet: tell the queue when it comes on screen, or when you have gone past it
+        const o = cur >= 0 && img.dataset.mdDone === '1' && overlays.find((x) => x.img === img && x.waiting);
+        const seen = s === 0 ? true : s === null ? false : o?.seen;
+        if (o && seen !== o.seen) { o.seen = seen; quiet({ type: 'rank', tag: o.tag, seen }); }
+        return;
+      }
       if (s !== null && (!best || s < best.s)) best = { img, s, prev: pages[idx - 1] };
     });
     return best;
   }
 
-  async function translate(img, context, urgent, forced = false) {
+  // free: called once the page shows text - its polish waits its turn in the series and must not keep the next page unread
+  async function translate(img, context, urgent, forced = false, free = () => {}) {
     img.dataset.mdDone = '1';
     const el = document.createElement('div');
     el.className = 'md-layer';
@@ -466,6 +501,7 @@
       o.cancelled = true; o.busy = false;
       clearInterval(timer);
       quiet({ type: 'cancel', tag: o.tag });
+      img.dataset.mdDone = 'cancel'; // not picked again until "Dịch lại", the popup or the shortcut
       if (el.querySelector('.md-b')) { status.remove(); return; } // a draft is already up: keep it
       const again = document.createElement('button');
       again.className = 'md-retry';
@@ -477,7 +513,6 @@
       };
       status.replaceChildren('Đã huỷ dịch trang này', again);
       el.replaceChildren(status);
-      img.dataset.mdDone = 'cancel'; // not picked again until "Dịch lại", the popup or the shortcut
     };
     cancelBtn.onclick = (e) => { e.stopPropagation(); o.cancel(); };
     o.say = (text) => { if (!o.cancelled) { status.replaceChildren(text, cancelBtn); el.append(status); } };
@@ -490,6 +525,7 @@
     o.again = again;
     // Not sent to the AI (no text on the page, or the chapter is already Vietnamese): a small badge with an override.
     o.skip = (text, onForce) => {
+      o.redraw = null;
       img.dataset.mdDone = 'skip'; // not '1': "Vẫn dịch" must be able to retry it
       status.textContent = text;
       const force = document.createElement('button');
@@ -516,7 +552,14 @@
     place();
     // Draw the bubbles we have right now; used for the draft (fast first paint) and the final result.
     // quick: a streamed preview - no erasing (the heavy pixel work), the full answer redraws it properly
-    const draw = (list, faded, quick) => {
+    const draw = (all, faded, quick) => {
+      const list = window.__md.sfx ? number(all) : number(all).filter((t) => !t.sfx);
+      o.lines = all;
+      o.redraw = () => {
+        pixels(o); draw(all, faded, quick);
+        if (o.busy) el.append(status); // still being polished: keep its note and "Huỷ"
+        o.offer?.();
+      };
       el.replaceChildren();
       el.classList.toggle('manga-font', fontReady);
       const patches = document.createElement('div'); // erased source text, always below every translation
@@ -538,6 +581,7 @@
       const pageLh = lhs.length ? lhs[lhs.length >> 1] : 0;
       const made = [], jobs = [];
       const gen = (o.drawGen = (o.drawGen || 0) + 1); // a newer draw (draft -> final) abandons this one's work
+      o.settled = false;
       const blocks = o.px && typeof textBlocks === 'function' ? textBlocks(o.px) : [];
       for (const t of separated) {
         const b = document.createElement('div');
@@ -554,7 +598,6 @@
         b.textContent = t.text;
         b.dataset.raw = t.text;
         if (!t.kind || t.kind === 'bubble') b.dataset.shape = '1';
-        b.dataset.text = JSON.stringify({ text: t.text, sfx: !!t.sfx, style: t.style || '' }); // SFX toggle re-wraps without a new call
         b.dataset.ar = t.w / t.h;
         if (t.lh || pageLh) b.dataset.lh = t.lh || pageLh;
         b.dataset.box = JSON.stringify([t.x, t.y, t.w, t.h]);
@@ -566,7 +609,7 @@
         // translation then sits on clean paper / continued screentone, like a real scanlation. Boxes the
         // pixels couldn't verify (kept) still get the coloured block.
         let patch = null, solid = null; // solid: the area a half-erased line covers with a panel instead
-        const mine = o.moves?.[lineKey(t.text)]; // where the reader put this line (drag), kept across reloads
+        const mine = o.moves?.[lineKey(spot(t))]; // where the reader put this line (drag), kept across reloads
         if (mine) {
           Object.assign(b.style, { left: mine[0] + '%', top: mine[1] + '%', width: mine[2] + '%', height: mine[3] + '%' });
           b.dataset.box = JSON.stringify(mine); b.dataset.ar = mine[2] / mine[3]; b.dataset.user = '1';
@@ -601,7 +644,7 @@
         // the spot, not a drop on a new bubble (live report: a nudged line jumped straight back). keep: only erase the
         // lettering under the box, never move it (a reload: the spot you chose stays exactly where you left it).
         const snap = ({ from, keep } = {}) => {
-          if (!o.px || typeof textBlocks !== 'function' || typeof fitBubbles !== 'function') return;
+          if (!pixels(o) || typeof textBlocks !== 'function' || typeof fitBubbles !== 'function') return;
           const [x, y, w, h] = JSON.parse(b.dataset.box);
           const over = (k, q) => Math.max(0, Math.min(k.x + k.w, q[0] + q[2]) - Math.max(k.x, q[0])) * Math.max(0, Math.min(k.y + k.h, q[1] + q[3]) - Math.max(k.y, q[1]));
           // lettering another translation already holds is not free: two lines dropped near one bubble were both
@@ -714,8 +757,8 @@
               fit(b);
             }
             coverOwn();
-            (o.moves ||= {})[lineKey(t.text)] = box;
-            quiet({ type: 'move', key: o.key, text: t.text, box });
+            (o.moves ||= {})[lineKey(spot(t))] = box;
+            quiet({ type: 'move', key: o.key, text: spot(t), box });
           };
           addEventListener('pointermove', mv); addEventListener('pointerup', up); addEventListener('pointercancel', end);
           b.endDrag = end;
@@ -723,9 +766,9 @@
         b.onclick = (e) => {
           if (dragged) { dragged = false; return; }
           if (e.altKey && b.dataset.user) { // Alt+click: undo your drag, the line goes back to its automatic spot
-            delete o.moves?.[lineKey(t.text)];
-            quiet({ type: 'move', key: o.key, text: t.text, box: null });
-            draw(list, faded);
+            delete o.moves?.[lineKey(spot(t))];
+            quiet({ type: 'move', key: o.key, text: spot(t), box: null });
+            o.redraw();
             return;
           }
           if (b.classList.contains('editing')) return;
@@ -743,13 +786,19 @@
             b.contentEditable = 'false'; b.classList.remove('editing');
             const fix = b.textContent.replace(/\s+/g, ' ').trim();
             if (save && fix && fix !== t.text) {
-              quiet({ type: 'correct', site: (o.series || series()).key, seriesLabel: (o.series || series()).label, key: o.key, src: t.src || '', ai: t.text, fix });
-              t.text = fix; b.dataset.raw = fix;
-              b.dataset.text = JSON.stringify({ text: fix, sfx: !!t.sfx, style: t.style || '' });
+              quiet({ type: 'correct', site: (o.series || series()).key, seriesLabel: (o.series || series()).label, key: t.rec || o.key, src: t.src || '', ai: t.text, idx: t.idx, n: t.n, fix }); // a recovered line is stored with its crop, not with the page
+              const kept = list.find((x) => x !== t && x.text === t.text && x.n === t.n); // t is a copy (trimOverlaps): a redraw brought the old words back
+              if (kept) Object.assign(kept, { text: fix, n: 1, ...(!o.key && { fix }) }); // no key: still a draft, the final text takes it over
+              const was = lineKey(spot(t)), at = lineKey(fix); // a line you had also moved keeps its spot
+              if (o.moves?.[was] && at !== was) {
+                o.moves[at] = o.moves[was]; delete o.moves[was];
+                if (t.rec) quiet({ type: 'move', key: o.key, text: fix, box: o.moves[at] }); // spots are all kept with the page
+              }
+              Object.assign(t, { text: fix, n: 1, ...(!o.key && { fix }) }); b.dataset.raw = fix;
             }
             b.textContent = b.dataset.raw; fit(b);
           };
-          b.onkeydown = (k) => { if (k.key === 'Enter' && !k.shiftKey) { k.preventDefault(); b.blur(); } if (k.key === 'Escape') { b.textContent = t.text; b.blur(); } };
+          b.onkeydown = (k) => { k.stopPropagation(); /* the reader's shortcuts: an arrow key turned the page mid-edit */ if (k.key === 'Enter' && !k.shiftKey) { k.preventDefault(); b.blur(); } if (k.key === 'Escape') { b.textContent = t.text; b.blur(); } };
           b.onblur = () => { b.onblur = null; done(true); };
         };
         made.push(b);
@@ -762,39 +811,60 @@
       o.fitW = null; // force a fit for the new bubbles
       place();
       const step = () => {
-        if (o.drawGen !== gen || o.cancelled || !el.isConnected) return;
+        if (o.drawGen !== gen || !el.isConnected) return; // (a cancelled page keeps its draft: finish drawing it)
         const t0 = performance.now();
         while (jobs.length && performance.now() - t0 < 12) jobs.shift()(); // ~one frame of work, then let the page breathe
         if (jobs.length) { setTimeout(step, 0); return; }
         // all patches in: opaque blocks go under the transparent (erased) ones again, then re-lay the text
         const order = made.slice().sort((a, z) => a.classList.contains('clean') - z.classList.contains('clean'));
         for (const m of order) if (m.isConnected) el.append(m);
-        o.fitW = null;
+        o.fitW = null; o.settled = true;
         place();
       };
       setTimeout(step, 0);
     };
     try {
       if (!forced && await chapterVi()) { o.skip(VI_SKIP, () => viForced.add(chapterOf())); return; }
-      const { msg, px, clean } = await encode(img);
-      o.clean = clean || img;
-      o.px = px;
+      const { msg, clean, ...enc } = await encode(img);
+      o.clean = clean; // none: the page's pixels can't be read at all
+      o.px = enc.px; delete enc.px; // held by o only, so place() can free it
+      const px = !!o.px;
       // Textless pages (cover art, full-page illustrations) cost a full API call for nothing.
       // The pixel detector runs locally on the same ImageData the fit already uses; when it says
       // no text, show a small badge with an override instead of calling the model. A tainted
       // canvas (px == null) can't be checked, so those pages always translate.
-      if (px && typeof hasText === 'function' && window.__md.textOnly && !forced && !hasText(px).has) {
+      if (px && typeof hasText === 'function' && window.__md.textOnly && !forced && !hasText(o.px).has) {
         o.skip('Trang không có chữ - bỏ qua để tiết kiệm lượt gọi');
         return;
       }
       // Draft-first: open a port so the worker can push the read pass's boxes the moment they
       // exist, then swap in the polished text when it lands. Visible page = 1 call to first paint.
+      o.series = await seriesNow();
+      if (o.cancelled || !overlays.includes(o)) return; // stopped, or the page was turned, while its image was being read: not sent
       const portName = o.tag;
       const port = chrome.runtime.connect({ name: portName });
       let stage = 'waiting'; // waiting -> draft -> final: a late draft must never overwrite the final
       // Streamed preview: bubbles appear as the model finishes writing each one (live request: faster text). Each is
       // fitted once on arrival, the page is redrawn at most every 300ms, and nothing is erased until the full read.
       const previewed = [];
+      // A line dragged or reworded while a preview or draft was showing: the page had no cache entry yet, so nothing was
+      // saved, and the next text put it back (live report). Polish rewrites the words, never
+      // the source text or the box: found by both. A line split over bubbles needs its box, the piece is not the sentence.
+      const carry = (list, saved) => {
+        const moves = o.moves || {}, pairs = [];
+        o.moves = { ...saved };
+        number(list);
+        for (const d of o.lines || []) {
+          const box = moves[lineKey(spot(d))], same = list.filter((x) => (x.src || '') === (d.src || ''));
+          const ln = same.find((x) => Math.abs(x.x - d.x) < 0.5 && Math.abs(x.y - d.y) < 0.5) || same.find((x) => x.idx === d.idx && !x.split && !d.split);
+          if (!ln || (!box && !d.fix)) continue;
+          if (d.fix && d.fix !== ln.text) { if (o.key) quiet({ type: 'correct', key: o.key, src: ln.src || '', ai: ln.text, idx: ln.idx, n: ln.n, fix: d.fix }); ln.text = d.fix; }
+          if (d.fix) ln.fix = d.fix;
+          if (box) pairs.push([ln, box]);
+        }
+        number(list); // the words changed: count again before the spots are stored under them
+        for (const [ln, box] of pairs) { o.moves[lineKey(spot(ln))] = box; if (o.key) quiet({ type: 'move', key: o.key, text: spot(ln), box }); }
+      };
       let previewAt = 0, previewTimer = 0;
       const showPreview = () => {
         previewTimer = 0;
@@ -807,23 +877,28 @@
           if (m.type !== 'draft') return;
           if (!m.partial) { clearTimeout(previewTimer); res(m.bubbles); return; }
           if (stage !== 'waiting' || o.cancelled || !px || typeof fitBubbles !== 'function' || m.bubbles.length <= previewed.length) return;
-          previewed.push(...fitBubbles(px, m.bubbles.slice(previewed.length)));
+          previewed.push(...fitBubbles(pixels(o), tagged(m.bubbles).slice(previewed.length)));
           if (!previewTimer) previewTimer = setTimeout(showPreview, Math.max(0, 300 - (Date.now() - previewAt)));
         });
       });
-      o.series = await seriesNow();
       if (!window.__mdQuiet && !boundKey && o.series.key !== SITE) boundKey = o.series.key;
-      const final = chrome.runtime.sendMessage({ type: 'translate', ...msg, context, glossary: window.__md.glossary, site: o.series.key, seriesLabel: o.series.label, urgent, draftPort: portName, ...(forced && { noVi: true }) })
-        .finally(() => { stage = 'final'; try { port.disconnect(); } catch { /* already gone */ } });
+      o.waiting = !forced; o.seen = urgent || undefined;
+      const final = chrome.runtime.sendMessage({ type: 'translate', ...msg, context, site: o.series.key, seriesLabel: o.series.label, urgent, draftPort: portName, ...(forced && { noVi: true }) })
+        .finally(() => { stage = 'final'; o.waiting = false; try { port.disconnect(); } catch { /* already gone */ } });
       let early = null; // the missed-text pass, started on the draft's boxes while polish still runs
       draft.then((bubbles) => { // read pass done, polish still running: show the draft now
+        o.waiting = false;
+        texts.set(img, bubbles.map((b) => b.text).join('\n')); // the next page is read now: context for it
+        free();
         if (stage !== 'waiting' || o.cancelled || !px || typeof fitBubbles !== 'function') return;
         stage = 'draft';
-        const fitted = fitBubbles(px, bubbles);
+        const fitted = fitBubbles(pixels(o), tagged(bubbles));
+        el.querySelector('.editing')?.blur();
+        carry(fitted);
         draw(fitted, true);
         // polish changes words, never boxes: what the draft misses the final misses too. Starting the crop
         // call now saves a whole API round trip per page (live GPT run: read 21s + polish 15s + crops after)
-        if (window.__md.recover) early = recover(img, px, fitted, o).catch(() => []);
+        if (window.__md.recover) early = recover(img, fitted, o).catch(() => []);
         clearInterval(timer);
         o.say('Đang trau chuốt văn phong…');
       }).catch(() => {});
@@ -840,13 +915,8 @@
         o.skip(VI_SKIP, force);
         return;
       }
+      el.querySelector('.editing')?.blur(); // saves what you are typing before the final text replaces the draft
       o.key = res.key;
-      // a line dragged while the draft was showing: the page had no cache entry yet, so the move wasn't saved - and
-      // replacing o.moves here put the line back where the model had it (live report). Keep it and save it now.
-      const draftMoves = o.moves || {};
-      o.moves = { ...(res.moves || {}), ...draftMoves };
-      for (const [k, box] of Object.entries(draftMoves)) { const ln = res.bubbles.find((x) => lineKey(x.text) === k); if (ln) quiet({ type: 'move', key: o.key, text: ln.text, box }); }
-      if (res.glossary) window.__md.glossary = res.glossary; // pronoun pairs agreed so far, shared by later pages
       // the polish pass kept failing: the draft is shown and the AI learnt nothing from this page - say so,
       // once per kind of error (a reopen polishes it again without resending the image)
       if (res.unpolished && !shownWhy.has(res.reason)) {
@@ -854,17 +924,20 @@
         toast(`Chưa trau chuốt được trang này nên AI chưa học xưng hô/tên từ nó (${res.reason || 'lỗi model'}). Mở lại trang để thử lại - ảnh không bị gửi lại.`);
       }
       // snap boxes to the real bubbles and take their colours (fit.js, injected before this file)
-      if (px && typeof fitBubbles === 'function') res.bubbles = fitBubbles(px, res.bubbles);
+      res.bubbles = tagged(res.bubbles);
+      if (px && typeof fitBubbles === 'function') res.bubbles = fitBubbles(pixels(o), res.bubbles);
+      carry(res.bubbles, res.moves);
       draw(res.bubbles);
       texts.set(img, res.bubbles.map((t) => t.text).join('\n'));
       if (px && window.__md.recover) {
         // Round 2 only when round 1 dropped a misplaced duplicate: that box sat on a bubble of its own
         // (live Sangeki run: "POR CUÁNTO..." left bare after its merged line moved to "VENDIÓ…").
         for (let round = 0, dropped = 0; round < 2 && (round === 0 || dropped) && !o.cancelled; round++) {
-          const extra = round === 0 && early ? await early : await recover(img, px, res.bubbles, o);
+          const extra = round === 0 && early ? await early : await recover(img, res.bubbles, o);
           dropped = absorb(extra);
         }
       }
+      o.offer = offerMissing;
       offerMissing();
       // Recovered lines join the page: re-reads of an existing line are folded into it, a line the page pass
       // put in the wrong place gives way to the crop's copy. Returns how many page lines were dropped.
@@ -932,6 +1005,7 @@
       // request). Only where the pixels are sure: a dialogue-sized block (6+ letters) that no translation
       // touches, that sits on clean paper, and that the automatic pass hasn't already shown to the AI.
       function offerMissing() {
+        let px = pixels(o);
         if (!px || typeof textBlocks !== 'function' || o.cancelled) return;
         el.querySelectorAll('.md-miss').forEach((m) => m.remove());
         const over = (t, b) => Math.max(0, Math.min(t.x + t.w, b.x + b.w) - Math.max(t.x, b.x)) * Math.max(0, Math.min(t.y + t.h, b.y + b.h) - Math.max(t.y, b.y));
@@ -967,7 +1041,7 @@
           m.onclick = async (e) => {
             e.stopPropagation();
             m.disabled = true; m.textContent = '…';
-            const extra = await recover(img, px, res.bubbles, o, [t]).catch(() => []);
+            const extra = await recover(img, res.bubbles, o, [t]).catch(() => []);
             if (extra.length) { absorb(extra); offerMissing(); return; }
             if (o.recoverError) { // API trouble (quota, network): keep the button for another try
               m.disabled = false; m.textContent = '+';
@@ -978,6 +1052,7 @@
           };
           el.append(m);
         }
+        px = null; // the buttons' handlers keep this scope alive: 7 MB a page that place() could not free
       }
     } catch (e) {
       if (o.cancelled) return;
@@ -994,7 +1069,7 @@
       retry.className = 'md-retry';
       retry.textContent = 'Thử lại';
       retry.onclick = again; // covers timeouts too
-      o.failed = true;
+      o.failed = true; o.redraw = null;
       status.append(retry);
       el.replaceChildren(status);
       if (overlays.includes(o)) img.dataset.mdDone = 'err'; // no auto-retry loop; the button (or popup) retries
@@ -1004,13 +1079,13 @@
     }
   }
 
-  let stopped = false;
+  let stopped = false, held = false; // held: stopped by you (popup), not by leaving the series
   // A manual start (button/shortcut, not a site set to auto-translate) belongs to the series it was pressed
   // on: moving to another series, the home page or a series' info page stops translating until the button is
   // pressed again - no tokens spent on something you didn't ask for (live request). The next page or chapter
   // of the same series carries on. MangaDex changes the URL without reloading, so every URL change is checked
   // before the next page is picked.
-  let boundKey = null, lastUrl = location.href, checking = false;
+  let boundKey = null, boundPath = '', lastUrl = location.href, checking = false;
   const leftSeries = (why) => {
     stop();
     toast(why + ' - bấm nút Manga Dịch (hoặc Alt+Shift+D) để dịch tiếp.');
@@ -1018,7 +1093,7 @@
   const checkPlace = async () => {
     checking = true;
     try {
-      if (!reader()) { leftSeries('Đã dừng dịch vì bạn rời trang đọc truyện'); return; }
+      if (!reader() && location.pathname !== boundPath && (pathOf() === location.pathname || pathOf() !== boundPath.replace(/\/\d+\/?$/, ''))) { leftSeries('Đã dừng dịch vì bạn rời trang đọc truyện'); return; }
       const s = await seriesNow();
       if (boundKey && s.key !== boundKey && s.key !== SITE) leftSeries('Đã dừng dịch vì bạn chuyển sang bộ truyện khác');
     } finally { checking = false; }
@@ -1028,12 +1103,14 @@
     if (checking) return;
     // extension reloaded/updated under this tab: every chrome.* call now throws, so stop picking pages
     if (!stopped && !alive()) { stopped = true; toast('Extension vừa được cập nhật - bấm F5 để dịch tiếp'); return; }
-    while (!stopped && active < MAX_PARALLEL) {
+    while (!stopped) {
       const n = next();
-      if (!n) return;
+      if (!n || (active >= MAX_PARALLEL && n.s !== 0)) return; // the page on screen never waits for the ones before it
       active++;
+      let held = true;
+      const free = () => { if (held) { held = false; active--; pump(); } };
       // context = previous page's lines if already translated; never wait for it
-      translate(n.img, (n.prev && texts.get(n.prev)) || '', n.s === 0).finally(() => { active--; pump(); });
+      translate(n.img, (n.prev && texts.get(n.prev)) || '', n.s === 0, false, free).finally(free);
     }
   }
 
@@ -1042,19 +1119,11 @@
   addEventListener('resize', place);
   setInterval(() => { place(); pump(); }, 700); // page flips by keyboard/click don't scroll
 
-  // SFX toggle from the popup: every fitted bubble carries its raw text (bubbles translated with
-  // the other setting are filtered out), so swapping = re-wrap what's left and re-fit in place -
-  // no API call, no page flip, works on drafts too.
+  // SFX toggle from the popup: each page is drawn again from its own lines - no API call, no page flip, works on drafts
+  // too. (Taking only the text away left the erased art as a blank spot, and switching back on brought nothing back.)
   const setSfx = (on) => {
     window.__md.sfx = on;
-    for (const o of overlays) {
-      for (const b of o.el.querySelectorAll('.md-b[data-text]')) {
-        const t = JSON.parse(b.dataset.text || '[]');
-        if (t.sfx) b.remove();
-        else { b.textContent = t.text; b.dataset.raw = t.text; }
-      }
-      o.fitW = null;
-    }
+    for (const o of overlays) if (o.lines?.some((t) => t.sfx)) o.stale = true; // place() redraws it once it is near the screen
     place();
   };
 
@@ -1063,10 +1132,10 @@
   const stop = () => { stopped = true; for (const o of overlays) o.cancel?.(); };
   const bindHere = () => { // the series on screen when the button is pressed
     if (window.__mdQuiet) return;
-    lastUrl = location.href;
+    lastUrl = location.href; boundPath = location.pathname; // a site whose chapter address isn't recognised: flips to another page number stay in it
     seriesNow().then((s) => { if (s.key !== SITE) boundKey = s.key; }, () => {});
   };
-  const resume = (rebind) => { stopped = false; if (rebind) { boundKey = null; bindHere(); } };
+  const resume = (rebind) => { stopped = held = false; if (rebind) { boundKey = null; bindHere(); } };
   // Comic lettering font (Mali, OFL, full Vietnamese) bundled with the extension. Loaded as bytes through
   // FontFace, not a url(): the manga site's CSP font-src can't block an ArrayBuffer. "system" = old look.
   let fontReady = false;
@@ -1088,7 +1157,7 @@
   loadFont();
 
   bindHere();
-  window.__md = { overlays, pump, setSfx, stop, resume, running: () => !stopped, glossary: '', textOnly: true, sfx: true, recover: true, site: SITE };
+  window.__md = { overlays, pump, setSfx, stop: () => { held = true; stop(); }, resume, held: () => held, running: () => !stopped, textOnly: true, sfx: true, recover: true, site: SITE };
   chrome.storage.local.get(['sfx', 'textOnly', 'recover', 'ahead', 'skipVi']).then((s) => {
     window.__md.skipVi = s.skipVi ?? true;
     AHEAD = s.ahead ?? 2;

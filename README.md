@@ -280,6 +280,8 @@ tests/
 │   ├── placement.test.js     Sửa đảo trục, neo ô, textBlocks, schema, prompt, huỷ, trí nhớ theo bộ, UI
 │   ├── erase-polish.test.js  Xoá chữ gốc, xếp dòng dáng bong bóng, tách bong bóng gộp, trau chuốt, học từ bản sửa
 │   ├── fault-tolerance.test.js  Chịu lỗi cổng/model: hết lượt, think-tag, JSON bị cắt, ô chồng, toạ độ pixel
+│   ├── audit.test.js         Lỗi từ đợt rà soát 12/2026: trí nhớ, hàng đợi, huỷ, sửa/kéo câu, địa chỉ chương
+│   ├── cover.test.js         lớp phủ đúng màu giấy, xoá chữ dính viền, mỗi bong bóng một khối chữ
 │   ├── text.test.js          Ngắt dòng + dò trang không chữ
 │   └── perf.test.js          Bản nháp tới trước bản chốt
 ├── live/                     Test gọi API thật (cần key trong .env, tốn phí)

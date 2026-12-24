@@ -21,9 +21,17 @@ const prov = () => document.querySelector('input[name=provider]:checked')?.value
 let savedTimer;
 const flashSaved = () => { $('saved').classList.add('on'); clearTimeout(savedTimer); savedTimer = setTimeout(() => $('saved').classList.remove('on'), 1400); };
 const store = async (obj) => { await chrome.storage.local.set(obj); flashSaved(); };
-const debounce = (f, ms = 400) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => f(...a), ms); }; };
+// One timer per provider/series (the first argument): typing for the next one must not drop the save of the one before
+const debounce = (f, ms = 400) => { const t = {}; return (id, ...a) => { clearTimeout(t[id]); t[id] = setTimeout(() => f(id, ...a), ms); }; };
 
 const msg = (text, kind = '') => { $('msg').textContent = text; $('msg').className = 'status ' + kind; };
+
+// Each map is saved whole: follow what the popup or a second settings tab changed, or saving here undoes it
+chrome.storage.onChanged.addListener((ch, area) => {
+  if (area !== 'local' || !st) return;
+  for (const k of ['keys', 'bases', 'models', 'polishModels']) if (ch[k]) st[k] = ch[k].newValue || {};
+  if (ch.autoSites) { st.autoSites = ch.autoSites.newValue || []; renderSites(); }
+});
 
 let run = 0; // bumped by every new search and by switching provider: a stale search stops and can't touch the UI
 function showProvider(p) {
@@ -45,18 +53,19 @@ function showProvider(p) {
   msg(st.models[p] ? `✓ Đang dùng ${st.models[p]}` : 'Nhập key (và Base URL nếu cần), rồi bấm “Tìm model tốt nhất”.', st.models[p] ? 'ok' : '');
 }
 
-const saveConn = debounce(async () => {
-  const p = prov();
-  st.keys[p] = $('key').value.trim();
-  st.bases[p] = $('base').value.trim();
-  await store({ keys: st.keys, bases: st.bases, provider: p });
+// Read when typed, saved a moment later: switching provider in between must not lose the key or save it under the other one
+const saveConnFor = debounce(async (p, key, base) => {
+  st.keys[p] = key;
+  st.bases[p] = base;
+  await store({ keys: st.keys, bases: st.bases, provider: prov() });
 });
+const saveConn = () => saveConnFor(prov(), $('key').value.trim(), $('base').value.trim());
 $('key').addEventListener('input', saveConn);
 $('base').addEventListener('input', saveConn);
 
 $('providers').addEventListener('change', async () => {
+  showProvider(prov()); // first: a key typed during the save must not go in with the other provider's address
   await store({ provider: prov() });
-  showProvider(prov());
 });
 
 $('eye').onclick = () => {
@@ -148,25 +157,26 @@ $('find').onclick = async () => {
 };
 
 $('test').onclick = async () => {
-  const p = prov(), m = $('model').value.trim();
+  const p = prov(), m = $('model').value.trim(), my = run;
   if (!m) { msg('Gõ hoặc chọn tên model trước.', 'err'); return; }
   saveConn(); await new Promise((r) => setTimeout(r, 450));
   msg(`Đang gọi thử ${m}…`);
   try {
     const { secs, sample } = await probe(p, m);
+    if (my !== run) return; // another provider was picked meanwhile: leave its choice alone
     await useModel(p, m);
     msg(`✓ ${m} đạt (${secs.toFixed(1)}s) và đã được chọn.\nDịch thử: “${sample}”`, 'ok');
-  } catch (e) { msg(`✗ ${m} không dùng được: ${e.message.split('\n')[0]}`, 'err'); }
+  } catch (e) { if (my === run) msg(`✗ ${m} không dùng được: ${e.message.split('\n')[0]}`, 'err'); }
 };
 $('model').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('test').click(); });
 
 // ---------- polish model (text-only rewrite) ----------
-const savePolishModel = debounce(async () => {
+const savePolishModel = debounce(async (p, model) => {
   st.polishModels ||= {};
-  st.polishModels[prov()] = $('polish-model').value.trim();
+  st.polishModels[p] = model;
   await store({ polishModels: st.polishModels });
-}, 400);
-$('polish-model').addEventListener('input', savePolishModel);
+});
+$('polish-model').addEventListener('input', () => savePolishModel(prov(), $('polish-model').value.trim()));
 $('test-polish').onclick = async () => {
   const p = prov(), m = $('polish-model').value.trim() || st.models[p];
   if (!m) { $('polish-msg').textContent = 'Chưa có model nào.'; return; }
@@ -235,19 +245,18 @@ const fields = {
   notes: () => $('mem-notes').value.split('\n').map((s) => s.trim()).filter(Boolean),
   chars: () => $('mem-chars').value.trim(),
 };
-const saveMem = debounce(async () => {
-  const site = $('mem-site').value;
-  if (!site || !edited.size) return;
-  const mem = Object.fromEntries([...edited].map((k) => [k, fields[k]()]));
-  edited.clear();
+const saveMem = debounce(async (site, mem) => { // both read when typed: switching series right after must not lose the edit
+  if (!site) return;
+  if (site === $('mem-site').value) edited.clear();
   await send({ type: 'mem-save', site, mem });
   flashSaved();
 }, 600);
-for (const k of Object.keys(fields)) $('mem-' + k).addEventListener('input', () => { edited.add(k); saveMem(); });
-$('mem-site').onchange = () => { edited.clear(); loadMemSite(); }; // pending edits belong to the series you left
+for (const k of Object.keys(fields)) $('mem-' + k).addEventListener('input', () => { edited.add(k); saveMem($('mem-site').value, Object.fromEntries([...edited].map((f) => [f, fields[f]()]))); });
+$('mem-site').onchange = () => { edited.clear(); loadMemSite(); }; // the series you left saves its own pending edit
 $('mem-reset').onclick = async () => {
   const site = $('mem-site').value;
   if (!site || !confirm(`Xoá toàn bộ xưng hô và tên riêng AI đã học cho “${$('mem-site').selectedOptions[0]?.textContent || site}”?`)) return;
+  saveMem(site, {}); // takes the place of an edit still waiting to be saved: it would come back after the reset
   await send({ type: 'mem-reset', site });
   await loadMemSite(); flashSaved();
 };
