@@ -8,7 +8,7 @@
 // A function, not a const: the script is injected again on every start and a second `const` would throw.
 // eslint-disable-next-line no-unused-vars
 function mdIsReader(path) {
-  return /\/(chapter|chap|ch|read|reader|viewer|episode|ep)(\/|[-_.]?\d)|[-_](chapter|chap|ch|episode|ep)[-_.]?\d/i.test(path);
+  return /\/(chapters?|chap|ch|read|reader|viewer|episodes?|ep)(\/(?!page(?:\/|$))[^/]|[-_.]?\d)|[-_](chapter|chap|ch|episode|ep)[-_.]?\d/i.test(path);
 }
 
 // eslint-disable-next-line no-unused-vars
@@ -46,10 +46,13 @@ function mdSeries(loc = location, doc = document) {
   }
   // 2. The series in the path: /manga/one-piece/chapter-1000, /read/one-piece/1000,
   //    /one-piece-chapter-1000.html - keep the path up to the first chapter-looking segment.
-  const chapter = (s) => /^(chapter|chap|ch|c|episode|ep|vol|volume)([-_.]?\d.*)?$/i.test(s) || /^\d+([._-]\d+)*$/.test(s)
+  const chapter = (s) => /^(chapters?|chap|ch|c|episodes?|ep|vol|volume)([-_.]?\d.*)?$/i.test(s) || /^\d+([._-]\d+)*$/.test(s)
     || /^[0-9a-f-]{36}$/i.test(s);
-  const keep = [];
-  for (const seg of loc.pathname.split('/').filter(Boolean)) {
+  const keep = [], segs = loc.pathname.split('/').filter(Boolean);
+  for (const [i, seg] of segs.entries()) {
+    // /manga/123/neko/chapter-1, /comic/123/5: the number right after "manga" is the series, a chapter comes later.
+    // Read as a chapter it left every series of the site in one memory. (/read/12/3 stays chapter 12, page 3.)
+    if (isId(seg) && /^(manga|comics?|series|title|truyen(-tranh)?|webtoon)$/i.test(segs[i - 1] || '') && segs.slice(i + 1).some(chapter)) { keep.push(seg.toLowerCase()); continue; }
     if (chapter(seg)) break;
     const s = seg.replace(/[-_.](chapter|chap|ch|episode|ep)[-_.]?\d.*$/i, '');
     if (s) keep.push(s.toLowerCase());

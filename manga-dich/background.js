@@ -177,7 +177,7 @@ const POLISH_JOB = {
 };
 
 // Never loses a translation: any failure or a wrong line count keeps the draft (and the old glossary).
-// glossary: pronoun pairs agreed on earlier pages of this tab; returned updated for the next pages.
+// glossary: the series memory (memBlock) or a bare pair table; the returned one is the table after this page, null = unchanged.
 // Polish off: the series memory still has to grow (user report: "Trí nhớ AI" only saved with polish on). A
 // text-only call that writes the notebook and leaves every line as it is. Kept out of the image prompt:
 // extra rules there cost box accuracy (see POLISH_SYSTEM note).
@@ -195,30 +195,32 @@ Trả về DUY NHẤT một khối JSON: {"glossary": "...", "names": ["..."], "
 };
 
 async function polish(provider, key, model, bubbles, context, glossary = '', job = POLISH_JOB) {
-  if (!bubbles.length) return { bubbles, glossary };
+  if (!bubbles.length) return { bubbles, glossary: null }; // null = nothing learnt (the input is the whole memory block)
   try {
     const P = typeof provider === 'string' ? PROVIDERS[provider] : provider; // id (default URL) or providerFor()
     // the whole series memory arrives already labelled (memBlock); a bare pair table gets its label here
     const head = !glossary ? '' : /^(BẢNG XƯNG HÔ|TÊN RIÊNG|GHI CHÚ|NHÂN VẬT|BẠN ĐỌC)/.test(glossary) ? glossary : `BẢNG XƯNG HÔ:\n${glossary}`;
     const prompt = (head ? head + '\n\n' : '') + (context ? `Lời thoại trang trước:\n${context}\n\n` : '')
       + 'Các bong bóng:\n' + JSON.stringify(bubbles.map((b) => ({ src: b.src || '', ...(b.who && { who: b.who }), draft: b.text })));
-    const raw = await P.translate(key, model, null, prompt, undefined, job);
-    let out = JSON.parse(raw.replace(/^\s*```(?:json)?|```\s*$/g, ''));
+    // the answer repeats the memory's tables: its length limit grows with them, or a long series' polish is cut off
+    const room = job.maxTokens && { maxTokens: job.maxTokens + Math.ceil(head.length / 2) };
+    const raw = await P.translate(key, model, null, prompt, undefined, { ...job, ...room });
+    let out = jsonOf(raw);
     // some models answer with the bare lines array despite the schema (seen live: glm-4.6v returned
     // ["Cậu đi đâu đấy?", "Ừ!"] - polish then silently kept every draft). Take it: the glossary
     // just stays the old one, which is the correct fallback anyway.
     if (Array.isArray(out)) out = { lines: out, glossary: '' };
     // null = the model kept the table as it was. Never echo the input back: that is the whole memory block,
     // and saving it as "the glossary" nested every section inside it again on each page.
-    const g = typeof out.glossary === 'string' && out.glossary.trim() ? out.glossary.trim().slice(0, 1500) : null; // cap: it rides in every later prompt
+    const g = typeof out.glossary === 'string' && out.glossary.trim() ? capRows(out.glossary.trim(), MEM_MAX) : null; // cap: it rides in every later prompt
     const names = Array.isArray(out.names) ? out.names.filter((n) => typeof n === 'string' && n.trim()).map((n) => n.trim().slice(0, 60)) : [];
     const chars = typeof out.chars === 'string' ? out.chars.trim().slice(0, 2000) : '';
     const { lines } = out;
-    if (!Array.isArray(lines) || lines.length !== bubbles.length || lines.some((l) => typeof l !== 'string' || !l.trim())) return { bubbles, glossary: g, names, chars };
+    if (!Array.isArray(lines) || lines.length !== bubbles.length || lines.some((l) => typeof l !== 'string' || !l.trim())) return { bubbles, glossary: g, names, chars, miscount: Array.isArray(lines) };
     return { bubbles: bubbles.map((b, i) => ({ ...b, text: lines[i].trim() })), glossary: g, names, chars };
   } catch (e) {
     if (e?.restart) throw e; // the model was changed: not a polish failure, the page starts over
-    return { bubbles, glossary: null, failed: String(e?.message || e) };
+    return { bubbles, glossary: null, failed: String(e?.message || e), sleptThrough: e?.sleptThrough };
   }
 }
 
@@ -248,14 +250,14 @@ const RESET_IN = /re(?:set|try)s? after (?:(\d+)m)?\s*(?:(\d+)(?:\s*s)?)?/i;
 // failed instead of waiting the few seconds out)
 const TRY_AGAIN = /(?:try again|retry) (?:in|after) (?:(\d+)m(?!s))?\s*(?:([\d.]+)\s*(ms|s)?)?/i;
 function resetSeconds(msg) {
+  // a daily cap ("Please retry in 17h27m17s", "reset after 2h 10m") is not worth waiting for: the hours were read as
+  // seconds, and every page slept twice and called twice more before failing
+  if (/(?:try again|retry|resets?) (?:in|after) \d+\s*(?:h|d)/i.test(String(msg))) return 0;
   const m = RESET_IN.exec(String(msg));
   if (m) {
     const s = (+(m[1] || 0)) * 60 + (+(m[2] || 0));
     return s > 0 && s <= 300 ? s : 0;
   }
-  // a daily cap ("Please retry in 17h27m17s", Gemini free tier) is not worth waiting for: the hours were read as
-  // 17 seconds, and every page slept twice and called twice more before failing
-  if (/(?:try again|retry) (?:in|after) \d+\s*h/i.test(String(msg))) return 0;
   const t = TRY_AGAIN.exec(String(msg));
   // a per-minute cap with no countdown (Groq: "Request too large … on output tokens per minute (OTPM)"): the
   // 5s/10s retries all landed in the same minute and the page lost its polish every time
@@ -276,6 +278,7 @@ const callSignal = (secs) => {
   const ctl = (settingsAbort ||= new AbortController());
   return { ctl, signal: AbortSignal.any([AbortSignal.timeout(secs * 1000), ctl.signal]) };
 };
+const cutErr = (ctl, secs) => (ctl.signal.aborted ? restartErr() : new Error(`Model không trả lời sau ${secs} giây - chọn model nhanh hơn trong Cài đặt.`));
 const MODEL_KEYS = ['provider', 'models', 'keys', 'bases', 'polishModels'];
 chrome.storage?.onChanged?.addListener((ch, area) => {
   if (area !== 'local' || !MODEL_KEYS.some((k) => k in ch)) return;
@@ -298,11 +301,11 @@ async function api(url, init) {
     try {
       res = await fetch(url, { ...init, signal });
     } catch (e) {
-      if (ctl.signal.aborted) throw restartErr();
-      if (e.name === 'TimeoutError') throw new Error(`Model không trả lời sau ${secs} giây - chọn model nhanh hơn trong Cài đặt.`);
+      if (ctl.signal.aborted || e.name === 'TimeoutError') throw cutErr(ctl, secs);
       throw new Error('Không kết nối được tới API: ' + e.message);
     }
-    const body = await res.json().catch(() => ({}));
+    // (a gateway sends its headers at once and the answer later: the time limit can also hit here)
+    const body = await res.json().catch(() => { if (signal.aborted) throw cutErr(ctl, secs); return {}; });
     if (res.ok) return body;
     // OpenRouter wraps the upstream's real reason in metadata.raw ("Provider returned error" alone says nothing)
     let raw = body?.error?.metadata?.raw;
@@ -329,30 +332,29 @@ async function apiStream(url, init, pick, onText) {
   try {
     res = await fetch(url, { ...init, signal });
   } catch (e) {
-    if (ctl.signal.aborted) throw restartErr();
-    if (e.name === 'TimeoutError') throw new Error(`Model không trả lời sau ${secs} giây - chọn model nhanh hơn trong Cài đặt.`);
+    if (ctl.signal.aborted || e.name === 'TimeoutError') throw cutErr(ctl, secs);
     throw new Error('Không kết nối được tới API: ' + e.message);
   }
   if (!res.ok || !/event-stream/i.test(res.headers?.get?.('content-type') || '')) {
-    const body = await res.json().catch(() => ({}));
+    const body = await res.json().catch(() => { if (signal.aborted) throw cutErr(ctl, secs); return {}; });
     if (res.ok) return { json: body };
     let raw = body?.error?.metadata?.raw;
     try { raw = JSON.parse(raw)?.error?.message || raw; } catch { /* plain text */ }
     throw new Error([body?.error?.message || body?.msg || '', typeof raw === 'string' ? raw.slice(0, 300) : ''].filter(Boolean).join(': ') || 'HTTP ' + res.status);
   }
   const reader = res.body.getReader(), dec = new TextDecoder();
-  let buf = '', text = '', finish = '';
+  let buf = '', text = '', finish = '', ended = false;
   try {
-    for (;;) {
+    while (!ended) {
       const { value, done } = await reader.read();
-      if (done) break;
-      buf += dec.decode(value, { stream: true });
+      buf += done ? dec.decode() + '\n' : dec.decode(value, { stream: true }); // the last event may come without its newline
       const lines = buf.split(/\r?\n/);
       buf = lines.pop();
       let grew = false;
       for (const line of lines) {
         const m = /^data:\s?(.*)$/.exec(line);
-        if (!m || !m[1] || m[1] === '[DONE]') continue;
+        if (m?.[1] === '[DONE]') { ended = true; break; } // complete: a gateway that leaves the line open timed out here and was paid again
+        if (!m || !m[1]) continue;
         let ev;
         try { ev = JSON.parse(m[1]); } catch { continue; }
         if (ev.error) throw new Error(ev.error.message || String(ev.error));
@@ -361,10 +363,11 @@ async function apiStream(url, init, pick, onText) {
         if (p.finish) finish = p.finish;
       }
       if (grew) try { onText(text); } catch { /* a preview must never break the read */ }
+      if (done) break;
     }
+    if (ended) reader.cancel?.().catch(() => {});
   } catch (e) {
-    if (ctl.signal.aborted) throw restartErr();
-    if (e.name === 'TimeoutError') throw new Error(`Model không trả lời sau ${secs} giây - chọn model nhanh hơn trong Cài đặt.`);
+    if (ctl.signal.aborted || e.name === 'TimeoutError') throw cutErr(ctl, secs);
     throw e;
   }
   return { text, finish };
@@ -731,17 +734,22 @@ const PROVIDERS = {
         },
         timeoutS,
       );
+      const textOf = (b) => {
+        const t = b.content?.find?.((c) => c.type === 'text')?.text;
+        if (!t) throw new Error('Model không trả về bản dịch.');
+        return t;
+      };
       if (onText) {
         const r = await apiStream(`${this.base}/messages`, req(true),
           (ev) => ({ text: ev.type === 'content_block_delta' && ev.delta?.type === 'text_delta' ? ev.delta.text : '', finish: ev.type === 'message_delta' ? ev.delta?.stop_reason || '' : '' }), onText);
-        if (r.json) return r.json.content.find((b) => b.type === 'text').text;
+        if (r.json) return textOf(r.json);
         if (r.finish === 'refusal') throw new Error('Model từ chối dịch trang này.');
         if (!r.text) throw new Error('Model không trả về bản dịch.');
         return r.text;
       }
       const body = await api(`${this.base}/messages`, req(false));
       if (body.stop_reason === 'refusal') throw new Error('Model từ chối dịch trang này.');
-      return body.content.find((b) => b.type === 'text').text;
+      return textOf(body);
     },
   },
   // OpenAI's /models has no capability fields: this name filter only skips obvious non-chat families;
@@ -877,6 +885,25 @@ async function cachePut(key, bubbles, extra = {}) {
 // lưu trong chrome.storage.local dưới khóa "mem:<host/series>". Mỗi trang: load -> đút vào prompt -> polish -> gộp lại cái mới học được.
 // Đây là "AI học sau mỗi lần dịch": chapter sau dùng đúng xưng hô/tên riêng chapter trước đã chốt.
 const MEM_MAX = 4000; // ký tự mỗi mục; đủ cho cả series, prompt không phình
+// Every read-change-write of one storage key waits its turn (seriesTurn below keeps the line): the reader's
+// correction saved while a page was being polished was overwritten by the copy that page had loaded before.
+const changeMem = (site, change) => seriesTurn(site && 'mem:' + site, async () => saveMem(site, await change(await loadMem(site))));
+// Whole lines only, oldest dropped first: cutting mid-line stored a damaged row over the good one
+function capRows(text, max) {
+  const rows = String(text || '').split('\n');
+  while (rows.length > 1 && rows.join('\n').length > max) rows.shift();
+  return rows.join('\n').slice(0, max);
+}
+const MEM_HEADER = /^(BẢNG XƯNG HÔ|TÊN RIÊNG|GHI CHÚ|NHÂN VẬT|BẠN ĐỌC|Lời thoại)/i;
+const rowsOf = (t) => String(t || '').split('\n').map((l) => l.trim().replace(/^[-•*]\s*/, '').replace(/\s{2,}/g, ' ')).filter((l) => l && !MEM_HEADER.test(l));
+// What a page taught (r: a polish/learn answer given the memory `had`), merged into the memory as it is NOW. Rows the
+// model only repeats are left out: they would undo what you edited or deleted while the call was running.
+const remember = (site, label, had, r, bubbles) => seriesTurn(site && 'mem:' + site, async () => {
+  const now = await loadMem(site);
+  const fresh = (out, old) => { const known = new Set(rowsOf(old)); return rowsOf(out).filter((l) => !known.has(l)).join('\n'); };
+  await learnFromPage(site, { ...now, label: label || now.label }, fresh(r.glossary, had.glossary), r.names, fresh(r.chars, had.chars),
+    bubbles.map((b) => [b.who, b.src, b.text].join(' ')).join('\n'));
+});
 async function loadMem(site) {
   if (!site) return { glossary: '', names: [], notes: [] };
   const k = 'mem:' + site;
@@ -896,15 +923,15 @@ async function saveMem(site, mem) {
   } });
 }
 // Gộp bài học của trang này vào memory; trả về bản mới để trang sau dùng ngay.
-async function learnFromPage(site, mem, glossary, found, chars = '') {
+// seen: the page's own text; pairs and people named in it count as just used, so a full memory drops the ones not met
+// for longest (it used to drop the first learnt: the main characters).
+async function learnFromPage(site, mem, glossary, found, chars = '', seen = '') {
   if (!site) return mem;
   const next = { ...mem };
   // Merged, never replaced: the model is asked for "old table + new pairs" but often returns only this page's
   // pairs, and every earlier pair was lost (live report: memory "not saved"). Old rows first, a row for the
   // same pair is replaced by the newer one (key = "A ↔ B", before ":" or "("). Section headers the model
   // echoes back ("BẢNG XƯNG HÔ:", "NHÂN VẬT …") are not pairs.
-  const header = /^(BẢNG XƯNG HÔ|TÊN RIÊNG|GHI CHÚ|NHÂN VẬT|BẠN ĐỌC|Lời thoại)/i;
-  const rowsOf = (t) => String(t || '').split('\n').map((l) => l.trim().replace(/^[-•*]\s*/, '').replace(/\s{2,}/g, ' ')).filter((l) => l && !header.test(l));
   // A name learnt later: the model writes "Akasumi Goro (thầy giáo): …" once the teacher is named. The old
   // "Thầy giáo" character row goes, and pairs keyed on "thầy giáo" are renamed - the table kept saying "thầy
   // giáo" beside a new "Akasumi Goro" row (live MangaDex run, looked like memory not updating).
@@ -914,14 +941,20 @@ async function learnFromPage(site, mem, glossary, found, chars = '') {
     if (m && m[2].trim().toLowerCase() !== m[1].trim().toLowerCase()) alias.set(m[2].trim().toLowerCase(), m[1].trim());
   }
   const renamed = (r) => {
-    const cut = r.search(/[:(]/), head = cut < 0 ? r : r.slice(0, cut);
+    const cut = r.search(/[:(]/), head = (cut < 0 ? r : r.slice(0, cut)).trim();
     let h = head;
     for (const [a, name] of alias) h = h.split(/\s*↔\s*/).map((p) => (p.trim().toLowerCase() === a ? name : p.trim())).join(' ↔ ');
-    return h === head.trim() ? r : h + (cut < 0 ? '' : ' ' + r.slice(cut));
+    return h === head ? r : h + (cut < 0 ? '' : (r[cut] === '(' ? ' ' : '') + r.slice(cut));
   };
-  const byHead = new Map();
-  for (const r of [...rowsOf(mem.glossary), ...rowsOf(glossary)].map(renamed)) byHead.set(r.split(/[:(]/)[0].trim().toLowerCase(), r);
-  next.glossary = [...byHead.values()].join('\n').slice(-MEM_MAX);
+  const page = String(seen).toLowerCase();
+  const met = (head) => head.split('(')[0].split('↔').map((n) => n.trim()).some((n) => n.length >= 2 && page.includes(n));
+  const merged = (rows, max, end = /[:(]/) => { // end: where the row's name stops. "Học sinh (tóc đen)" and "(tóc đỏ)" are two people
+    const byHead = new Map();
+    for (const r of rows) byHead.set(r.split(end)[0].trim().toLowerCase(), r);
+    const all = [...byHead];
+    return capRows([...all.filter(([h]) => !met(h)), ...all.filter(([h]) => met(h))].map(([, r]) => r).join('\n'), max);
+  };
+  next.glossary = merged([...rowsOf(mem.glossary), ...rowsOf(glossary)].map(renamed), MEM_MAX);
   // names: the polish pass lists real proper names ("田中 → Tanaka"). A regex over src used to do
   // this and stored every capitalised word: an all-caps Spanish/English scan put "BUENO", "AHORA"…
   // into "TÊN RIÊNG KHÔNG DỊCH", telling the next page to leave plain words untranslated.
@@ -929,12 +962,7 @@ async function learnFromPage(site, mem, glossary, found, chars = '') {
   for (const n of found || []) names.add(n);
   next.names = [...names].slice(-60); // newest kept when full
   // characters: one line per person, merged the same way (key = the name before ":")
-  if (chars) {
-    const byName = new Map();
-    for (const r of rowsOf(mem.chars)) if (!alias.has(r.split(/[:(]/)[0].trim().toLowerCase())) byName.set(r.split(':')[0].trim().toLowerCase(), r);
-    for (const r of rowsOf(chars)) byName.set(r.split(':')[0].trim().toLowerCase(), r);
-    next.chars = [...byName.values()].join('\n').slice(-2000);
-  }
+  next.chars = merged([...rowsOf(mem.chars).filter((r) => !alias.has(r.split(/[:(]/)[0].trim().toLowerCase())), ...rowsOf(chars)], 2000, ':');
   await saveMem(site, next);
   return next;
 }
@@ -955,19 +983,26 @@ function memBlock(mem) {
 // nhiều tab không dồn API tới hỏng gateway (503/524), trang đang xem được ưu tiên lên đầu, và một câu
 // trả lời hỏng tạm thời được tự thử lại - người dùng không gặp lỗi là mấy. Kết quả xong được lưu vào
 // cache theo id (bền vững qua reload): lật lại trang đã dịch là hiện ngay, không tốn thêm lần gọi nào.
-const QMAX = 2, Q_TRIES = 3;
+const QMAX = 3, Q_TRIES = 3;
 let Q_RETRY_MS = 5000; // per-try backoff; the unit test shortens it
 const pending = [], running = new Set(), waiters = new Map(); // waiters: key -> Set of {resolve, onDraft}
 // A page whose image is read only waits for its polish turn (one per series, text only): it gives its slot back
 // so the next page's image is read meanwhile - the slot used to sit idle through the whole polish queue
 const released = new Set();
+const asked = new Set(); // requests not answered yet, queued or not: { tag, onDraft, cancelled }
 const busy = () => running.size - released.size;
 let wakeTimer = null;
+
+// A cached page as the reader's SFX switch wants it. idx: the place in the cache, which correct() needs
+const shownOf = (hit, sfx) => (sfx ? hit.bubbles : hit.bubbles.map((b, idx) => ({ ...b, idx })).filter((b) => !b.sfx && !looksSfx(b)));
 
 async function enqueue(key, job, urgent, resolve, onDraft, tag) {
   // a twin request may have finished while we were getting here: its result is already in the cache
   const hit = (await chrome.storage.local.get(key))[key];
-  if (hit && !(hit.vi && job.noVi)) { resolve({ bubbles: job.sfx === false ? hit.bubbles.filter((x) => !x.sfx && !looksSfx(x)) : hit.bubbles, glossary: job.glossary, ...(hit.vi && { vi: true }) }); return; }
+  if (hit && !(hit.vi && job.noVi)) { resolve({ bubbles: shownOf(hit, job.sfx !== false), ...(hit.vi && { vi: true }) }); return; }
+  if (job.req?.cancelled) { resolve({ error: 'Đã huỷ' }); return; }
+  if (job.req?.back) { resolve({ error: 'Đã lướt qua', restart: true }); return; }
+  if (job.req?.front) urgent = true;
   let w = waiters.get(key);
   if (!w) waiters.set(key, (w = new Set()));
   w.add({ resolve, onDraft, tag });
@@ -984,11 +1019,14 @@ async function enqueue(key, job, urgent, resolve, onDraft, tag) {
 
 // The page cancelled (Huỷ / Dừng dịch): resolve its waiters now and drop a queued job nobody waits for
 // any more. A job already running can't be pulled back from the API; it finishes into the cache.
-function cancel(tag) {
+// gone: only the page's own request (the page was closed; its crop call shares the tag and has no draft port)
+function cancel(tag, gone = false) {
   if (!tag) return 0;
+  const mine = (r) => r.tag === tag && (!gone || r.onDraft);
+  for (const r of asked) if (mine(r)) r.cancelled = true; // still on its way to the queue (image download, settings)
   let n = 0;
   for (const [key, set] of waiters) {
-    for (const w of [...set]) if (w.tag === tag) { set.delete(w); w.resolve({ error: 'Đã huỷ' }); n++; }
+    for (const w of [...set]) if (mine(w)) { set.delete(w); w.resolve({ error: 'Đã huỷ' }); n++; }
     if (set.size) continue;
     waiters.delete(key);
     const i = pending.findIndex((p) => p.key === key);
@@ -997,23 +1035,39 @@ function cancel(tag) {
   return n;
 }
 
+// The reader moved while this page waited: on screen now = to the front; scrolled past = handed back unread if its call
+// has not started (no paid call for a page nobody looks at), the page asks again when it is near.
+function rank(tag, seen) {
+  const mine = (r) => r.tag === tag && r.onDraft;
+  for (const r of asked) if (mine(r)) { r.front = seen; r.back = !seen; } // still on its way to the queue
+  for (const p of [...pending]) {
+    const set = waiters.get(p.key), w = [...(set || [])].find(mine);
+    if (!w) continue;
+    if (seen) { p.urgent = true; pending.splice(pending.indexOf(p), 1); pending.unshift(p); continue; }
+    set.delete(w); w.resolve({ error: 'Đã lướt qua', restart: true });
+    if (!set.size) { waiters.delete(p.key); pending.splice(pending.indexOf(p), 1); }
+  }
+  pump();
+}
+
 function pump() {
   clearTimeout(wakeTimer);
+  // A failed call waits before it is tried again, the page on screen too: with "try again in 18s" its three tries were
+  // spent within a millisecond and it ended on an error page
+  const now = Date.now(), ready = (p) => !(p.notBefore > now); // one clock: due between the two looks below = never woken
   // One spare slot for urgent work (the page on screen, a "+" press): with both slots busy on the visible page's
   // polish and a later page, its missed-text call used to wait for them (user report). Normal work stays at
-  // QMAX so a gateway is never hit harder than before.
-  while (busy() < QMAX || (busy() < QMAX + 1 && pending.some((p) => p.urgent))) {
-    const i = busy() < QMAX
-      ? pending.findIndex((p) => p.urgent || !(p.notBefore > Date.now())) // backoff only defers non-urgent retries
-      : pending.findIndex((p) => p.urgent);
-    if (i < 0) { // everything left is in backoff: wake up when the first one is due
-      if (pending.length) wakeTimer = setTimeout(pump, Math.min(...pending.map((p) => p.notBefore)) - Date.now());
-      return;
-    }
+  // QMAX so a gateway is not flooded.
+  while (busy() < QMAX + 1) {
+    let i = pending.findIndex((p) => p.urgent && ready(p));
+    if (i < 0 && busy() < QMAX) i = pending.findIndex(ready);
+    if (i < 0) break;
     const item = pending.splice(i, 1)[0];
     running.add(item.key);
     run(item);
   }
+  const due = pending.filter((p) => !ready(p)).map((p) => p.notBefore);
+  if (due.length) wakeTimer = setTimeout(pump, Math.max(1, Math.min(...due) - now)); // wake up when the first one is due
 }
 
 async function run(item) {
@@ -1038,6 +1092,7 @@ async function run(item) {
       w?.forEach((f) => f.resolve({ error: restartErr().message, restart: true }));
       return;
     }
+    if (!waiters.get(key)?.size) { waiters.delete(key); return; } // cancelled meanwhile: no paid retry for nobody
     job.tries = e.sleptThrough ? Q_TRIES : (job.tries || 0) + 1;
     if (job.tries < Q_TRIES) {
       // flaky answer (broken JSON, HTTP 524, a 200-wrapped gateway error): retry with backoff, but
@@ -1055,7 +1110,7 @@ async function run(item) {
       const d = job.draftKey && (await chrome.storage.local.get(job.draftKey).catch(() => ({})))[job.draftKey];
       // the reason travels with it: the page tells the reader this page taught the AI nothing (it looked like
       // "memory never updates" - live Groq run: every polish hit the tokens-per-minute cap, silently)
-      w?.forEach((f) => f.resolve(d ? { bubbles: d.bubbles, glossary: job.glossary, unpolished: true, reason: String(e.message || e).slice(0, 160) } : { error: String(e.message || e) }));
+      w?.forEach((f) => f.resolve(d ? { bubbles: d.bubbles, unpolished: true, reason: String(e.message || e).slice(0, 160) } : { error: String(e.message || e) }));
     }
   } finally {
     pump();
@@ -1063,8 +1118,14 @@ async function run(item) {
 }
 
 // translate(): resolve provider + cache check, then hand the work to the queue
-async function translate({ data, mime, w, h, url, context, glossary = '', site, seriesLabel = '', urgent, onDraft, part = false, tag, draftPort, marks, noVi = false }) {
+async function translate(msg) {
+  const req = { tag: msg.tag || msg.draftPort, onDraft: msg.onDraft };
+  asked.add(req);
+  try { return await translatePage(msg, req); } finally { asked.delete(req); }
+}
+async function translatePage({ data, mime, w, h, url, context, site, seriesLabel = '', urgent, onDraft, part = false, marks, noVi = false }, req) {
   if (!data) ({ data, mime } = await fetchImage(url));
+  const gen = settingsGen; // before the settings are read: a switch during the read must not pass for the new model
   const { provider = 'anthropic', keys = {}, models = {}, bases = {}, polishModels = {}, polish: polishOn = true, sfx = true, skipVi = true, stream = true, fastRead = true }
     = await chrome.storage.local.get(['provider', 'keys', 'models', 'bases', 'polishModels', 'polish', 'sfx', 'skipVi', 'stream', 'fastRead']);
   if (!skipVi) noVi = true; // switch off: a page in Vietnamese is translated like any other (and a stored "already Vietnamese" is read again)
@@ -1078,22 +1139,26 @@ async function translate({ data, mime, w, h, url, context, glossary = '', site, 
   // the series' name follows the page on every request, cached or not: an entry made earlier without a name
   // (shown as an id in the settings) or with a card's glued tags is fixed as soon as any page of it is opened
   if (site && seriesLabel && !part) {
-    const mk = 'mem:' + site, cur = (await chrome.storage.local.get(mk))[mk];
-    if (cur && cur.label !== seriesLabel) await chrome.storage.local.set({ [mk]: { ...cur, label: String(seriesLabel).slice(0, 120) } });
+    const mk = 'mem:' + site;
+    await seriesTurn(mk, async () => {
+      const cur = (await chrome.storage.local.get(mk))[mk];
+      if (cur && cur.label !== seriesLabel) await chrome.storage.local.set({ [mk]: { ...cur, label: String(seriesLabel).slice(0, 120) } });
+    });
   }
   const hit = (await chrome.storage.local.get(key))[key];
   // (a page stored as "already Vietnamese" is read again when you press "Vẫn dịch" on it)
   // (pages cached before looksSfx: their unflagged drawn sounds are dropped here too when SFX is off)
-  if (hit && !(hit.vi && noVi)) return { bubbles: sfx ? hit.bubbles : hit.bubbles.filter((b) => !b.sfx && !looksSfx(b)), glossary, key, moves: hit.moves, ...(hit.vi && { vi: true }) }; // same page already translated by this model: no API call
+  if (hit && !(hit.vi && noVi)) return { bubbles: shownOf(hit, sfx), key, moves: hit.moves, ...(hit.vi && { vi: true }) }; // same page already translated by this model: no API call
   // the read pass alone (no polish model in it): reused when only the polish was lost (reload, error)
   const draftKey = 'd' + (await cacheKey(models[provider] + (sfx ? '' : '-sfx') + (part ? '+part' : ''), data)).slice(1);
   // numbered text blocks drawn on the image by the page (content.js grab): checked here, they come from a page
   const okMarks = Array.isArray(marks) && !part ? marks.filter((m) => m && Number.isInteger(m.id) && ['x', 'y', 'w', 'h'].every((k) => Number.isFinite(m[k]))).slice(0, 40) : [];
-  const job = { key, draftKey, size: w > 0 && h > 0 ? { w, h } : null, data, mime, context, glossary, site, seriesLabel, provider, base: bases[provider], model: models[provider], polishModel, apiKey: keys[provider], doPolish, sfx, part, marks: okMarks, noVi, stream, fastRead, gen: settingsGen };
-  return new Promise((resolve) => enqueue(key, job, urgent, (r) => resolve(r?.error ? r : { ...r, key }), onDraft, tag || draftPort));
+  const job = { key, draftKey, size: w > 0 && h > 0 ? { w, h } : null, data, mime, context, site, seriesLabel, provider, base: bases[provider], model: models[provider], polishModel, apiKey: keys[provider], doPolish, sfx, part, marks: okMarks, noVi, stream, fastRead, gen, req };
+  return new Promise((resolve) => enqueue(key, job, urgent, (r) => resolve(r?.error ? r : { ...r, key }), onDraft, req.tag));
 }
 
-// One polish at a time per series (site key): the next waits for the previous one's memory update.
+// One at a time per key, in order. Series key: one polish at a time, the next waits for the previous one's memory
+// update. Storage keys ('mem:…', a cached page): one read-change-write at a time.
 const turns = new Map();
 function seriesTurn(site, fn) {
   if (!site) return fn();
@@ -1105,7 +1170,7 @@ function seriesTurn(site, fn) {
   return run;
 }
 
-// Returns { bubbles, glossary }. glossary (pronoun pairs for this tab) only changes when polish runs.
+// Returns { bubbles }.
 // onDraft(bubbles): called with the read pass's boxes as soon as they exist, before polish.
 // sfx=false drops the model's SFX-tagged bubbles before polish and before the draft is pushed,
 // so both paints and the cache agree on what the user asked to see.
@@ -1133,7 +1198,7 @@ function viPage(bubbles) {
 }
 
 async function translateJob(job, onDraft, release) {
-  const { key, draftKey, size, data, mime, context, glossary = '', site, seriesLabel = '', provider, base, model, polishModel = model, apiKey, doPolish, sfx = true, part = false, marks = [] } = job;
+  const { key, draftKey, size, data, mime, context, site, seriesLabel = '', provider, base, model, polishModel = model, apiKey, doPolish, sfx = true, part = false, marks = [] } = job;
   const P = providerFor(provider, base);
   // memory của site: xưng hô/tên riêng/văn phong học từ các trang & chapter trước
   const mem = await loadMem(site).catch(() => ({ glossary: '', names: [], notes: [] }));
@@ -1194,57 +1259,60 @@ async function translateJob(job, onDraft, release) {
     else bubbles = bubbles.filter((b) => !untranslated(b));
   }
   if (!sfx) bubbles = bubbles.filter((b) => !b.sfx); // user turned SFX off: drop tagged bubbles
-  if (draftKey && !part && doPolish) await chrome.storage.local.set({ [draftKey]: { t: Date.now(), bubbles } });
+  if (draftKey && !part && doPolish) await cachePut(draftKey, bubbles); // counted like a page: a polish that always fails leaves only drafts
   }
   // The page is already in Vietnamese (a Vietnamese scanlation): nothing to translate. Stored as such, so F5 costs
   // nothing, and the reader stops calling for the rest of the chapter (content.js). No polish, no memory either.
   if (!part && !job.noVi && viPage(bubbles)) {
     await cachePut(key, [], { vi: true });
     if (draftKey) await chrome.storage.local.remove(draftKey).catch(() => {});
-    return { bubbles: [], glossary, vi: true };
+    return { bubbles: [], vi: true };
   }
   live();
   onDraft?.(bubbles);
   if (doPolish) release?.(); // the image is read: only the text-only polish is left
-  let g = glossary;
   if (doPolish) await seriesTurn(site, async () => {
+    live(); // the model may have been changed while this page waited its turn
     // Pages are read in parallel but polished one at a time per series, each with the memory as the
     // previous page left it: page 6 polished before page 4 had stored "she's 3 years older, we're dating"
     // switched a couple from chị/em to cậu/mình (live report)
     const mem = await loadMem(site).catch(() => ({ glossary: '', names: [], notes: [] }));
-    const head = memBlock(mem);
-    const known = mem.glossary || glossary; // the pair table so far
-    const first = await polish(P, apiKey, polishModel, bubbles, context, head || glossary);
+    let res = await polish(P, apiKey, polishModel, bubbles, context, memBlock(mem));
+    // 11 lines for 12 bubbles: nobody can tell which is missing, the stiff draft would stay for good. Asked once more.
+    if (res.miscount) {
+      if (!waiters.get(key)?.size) throw new Error('Đã huỷ'); // nobody waits: not asked again, and the draft is not stored as final
+      const again = await polish(P, apiKey, polishModel, bubbles, context, memBlock(mem)); if (!again.failed) res = again;
+    }
     // polish lost (gateway error): the queue retries - only this text call, the read pass is saved -
     // and the last try shows the draft. An unpolished page is never cached or learnt from as final.
-    if (first.failed) throw new Error(first.failed);
-    let { names = [], chars = '' } = first;
-    bubbles = first.bubbles;
-    g = first.glossary || known;
+    if (res.failed) throw Object.assign(new Error(res.failed), { sleptThrough: res.sleptThrough }); // (waits already slept: no second round of them)
+    bubbles = res.bubbles;
     // This page just added pronoun pairs: polish it once more under them, so it follows its own decision.
     // (gemini-3.1-flash-lite, real page, 3 runs: 1-2 mixed lines left after one pass, 0 after this.)
     // Only while the series has no table yet: later pages are polished with the table from the start, and a
     // second call there cost 5-10s a page for little (live GPT run: read 21s, polish 8s + 7s)
-    if (first.glossary && first.glossary !== known && !known) {
-      const second = await polish(P, apiKey, polishModel, bubbles, context, memBlock({ ...mem, glossary: g }));
+    if (res.glossary && !mem.glossary) {
+      const second = await polish(P, apiKey, polishModel, bubbles, context, memBlock({ ...mem, glossary: res.glossary }));
       if (!second.failed) {
-        bubbles = second.bubbles; g = second.glossary || g;
-        names = names.concat(second.names || []); chars = second.chars || chars;
+        bubbles = second.bubbles;
+        res = { glossary: second.glossary || res.glossary, names: (res.names || []).concat(second.names || []), chars: second.chars || res.chars };
       }
     }
+    live(); // nothing learnt from the old model's answer: the page is polished again
     // học hỏi tích lũy: gộp bảng xưng hô + tên riêng của trang này vào memory của site
-    await learnFromPage(site, { ...mem, label: seriesLabel || mem.label }, g, names, chars).catch(() => {});
+    await remember(site, seriesLabel, mem, res, bubbles).catch(() => {});
   });
   live(); // a polish that finished with the old model after a switch: not cached under the new settings' page
   await cachePut(key, bubbles);
   if (draftKey && doPolish) await chrome.storage.local.remove(draftKey).catch(() => {});
   // not awaited: the page shows now; the notebook is written in series order behind it
   if (learn && bubbles.length) seriesTurn(site, async () => {
+    live();
     const mem = await loadMem(site).catch(() => ({ glossary: '', names: [], notes: [] }));
     const r = await polish(P, apiKey, model, bubbles, context, memBlock(mem), LEARN_JOB);
-    if (!r.failed) await learnFromPage(site, { ...mem, label: seriesLabel || mem.label }, r.glossary || mem.glossary, r.names, r.chars);
+    if (!r.failed) await remember(site, seriesLabel, mem, r, bubbles);
   }).catch(() => {});
-  return { bubbles, glossary: g };
+  return { bubbles };
 }
 
 // Bump together with POPUP_API in popup.js whenever the messages change. An unpacked extension's popup
@@ -1260,7 +1328,8 @@ const draftPorts = new Map(); // portName -> port
 chrome.runtime.onConnect.addListener((port) => {
   if (!port.name.startsWith('md-draft-')) return;
   draftPorts.set(port.name, port);
-  port.onDisconnect.addListener(() => draftPorts.delete(port.name));
+  // still waiting when its port closes = the tab was closed or left the page: its queued call is not made
+  port.onDisconnect.addListener(() => { draftPorts.delete(port.name); cancel(port.name, true); });
 });
 const pushDraft = (portName, bubbles, partial) => {
   const port = draftPorts.get(portName);
@@ -1275,14 +1344,15 @@ chrome.runtime.onMessage.addListener((msg, _sender, send) => {
     : msg.type === 'probe' ? probe(msg).then((sample) => ({ sample }))
     : msg.type === 'defaults' ? Promise.resolve({ bases: Object.fromEntries(Object.entries(PROVIDERS).map(([k, p]) => [k, p.base])) })
     : msg.type === 'mem' ? loadMem(msg.site).then((m) => ({ mem: m })) // popup: xem AI đã học gì về site này
-    : msg.type === 'mem-reset' ? loadMem(msg.site).then((m) => saveMem(msg.site, { label: m.label, glossary: '', names: [], notes: [] })).then(() => ({ ok: true }))
-    : msg.type === 'mem-save' ? loadMem(msg.site).then((m) => saveMem(msg.site, { ...m, ...msg.mem })).then(() => ({ ok: true })) // settings page: user edits
+    : msg.type === 'mem-reset' ? changeMem(msg.site, (m) => ({ label: m.label, glossary: '', names: [], notes: [] })).then(() => ({ ok: true }))
+    : msg.type === 'mem-save' ? changeMem(msg.site, (m) => ({ ...m, ...msg.mem })).then(() => ({ ok: true })) // settings page: user edits
     : msg.type === 'mem-list' ? chrome.storage.local.get(null).then((all) => ({ sites: Object.keys(all).filter((k) => k.startsWith('mem:')).map((k) => ({ key: k.slice(4), label: all[k]?.label || '' })) }))
     : msg.type === 'start' ? inject(msg.tabId).then(() => ({ ok: true }))
     : msg.type === 'cancel' ? Promise.resolve({ cancelled: cancel(msg.tag) })
-    : msg.type === 'correct' ? correct(msg)
+    : msg.type === 'rank' ? Promise.resolve({ ok: rank(msg.tag, msg.seen) })
+    : msg.type === 'correct' ? seriesTurn(msg.key, () => correct(msg))
     : msg.type === 'series-info' ? seriesInfo(msg).catch(() => ({ key: '' }))
-    : msg.type === 'move' ? moveLine(msg)
+    : msg.type === 'move' ? seriesTurn(msg.key, () => moveLine(msg))
     : msg.type === 'probe-text' ? probeText(msg).then((sample) => ({ sample }))
     : msg.type === 'fetch-image' ? fetchImage(msg.url) // page canvas tainted by a cross-origin image: hand it clean bytes
     : null;
@@ -1296,7 +1366,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, send) => {
 // for that line was from it. When a model's boxes keep landing off the same way (4+ corrections, mostly the
 // same direction, 0.8%+ of the page), new pages get that offset applied to the model's boxes before the pixel
 // fit snaps them onto the lettering. Per model, last 40 corrections; one-off fixes cancel out.
-const lineKey = (t) => String(t || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+const lineKey = (t) => String(t || '').toLowerCase().replace(/[^\p{L}\p{N}#]+/gu, ''); // "#": spot() in content.js
 async function moveLine({ key, text, box }) {
   if (!key) return { ok: false };
   if (box === null) { // Alt+click: the line goes back to its automatic spot (the learnt offset keeps what it learnt)
@@ -1317,8 +1387,10 @@ async function moveLine({ key, text, box }) {
     const dx = box[0] + box[2] / 2 - (raw.x + raw.w / 2), dy = box[1] + box[3] / 2 - (raw.y + raw.h / 2);
     if (Math.abs(dx) < 30 && Math.abs(dy) < 30) { // farther = a different bubble, not an offset
       const pk = 'place:' + provider + '/' + models[provider];
-      const list = ((await chrome.storage.local.get(pk))[pk] || []).concat({ dx: +dx.toFixed(2), dy: +dy.toFixed(2) }).slice(-40);
-      await chrome.storage.local.set({ [pk]: list });
+      await seriesTurn(pk, async () => {
+        const list = ((await chrome.storage.local.get(pk))[pk] || []).concat({ dx: +dx.toFixed(2), dy: +dy.toFixed(2) }).slice(-40);
+        await chrome.storage.local.set({ [pk]: list });
+      });
     }
   }
   return { ok: true };
@@ -1367,7 +1439,7 @@ async function probeText({ provider, key, model, base }) {
   const raw = await providerFor(provider, base).translate(key, model, null,
     'Các bong bóng:\n' + JSON.stringify([{ src: '¿Por cuánto vendió mi papá la montaña?', who: 'cậu bé → chú (người lớn)', draft: 'Bố tôi đã bán ngọn núi với giá bao nhiêu?' }]),
     PROBE_TIMEOUT_S, POLISH_JOB);
-  const out = JSON.parse(String(raw).replace(/^\s*```(?:json)?|```\s*$/g, ''));
+  const out = jsonOf(raw);
   const line = (Array.isArray(out) ? out : out.lines)?.[0];
   if (typeof line !== 'string' || !line.trim()) throw new Error('Model không trả về câu viết lại.');
   return line.trim();
@@ -1375,7 +1447,7 @@ async function probeText({ provider, key, model, base }) {
 
 // The reader fixed a line on the page: keep the fix in the cached page (F5 shows it) and in the series
 // memory as an example the next pages imitate - the only "learning" an API model can do.
-async function correct({ site, key, src = '', ai = '', fix = '', seriesLabel = '' }) {
+async function correct({ site, key, src = '', ai = '', idx, n = 1, fix = '', seriesLabel = '' }) {
   fix = String(fix).trim();
   if (!fix || fix === ai) return { ok: true };
   if (key) {
@@ -1383,18 +1455,21 @@ async function correct({ site, key, src = '', ai = '', fix = '', seriesLabel = '
     if (hit) {
       // the page may show a cached line split over several bubbles (fit.js splitMerged): the fixed piece is
       // then part of a cached line - replace just that part, never the whole line by its shared src
-      let i = hit.bubbles.findIndex((b) => b.text === ai);
-      let text = fix;
-      if (i < 0 && ai) { i = hit.bubbles.findIndex((b) => b.text.includes(ai)); if (i >= 0) text = hit.bubbles[i].text.replace(ai, fix); }
+      // idx: the line's place in this list (two bubbles may say the same "Hả?")
+      let i = ai && hit.bubbles[idx]?.text.includes(ai) ? idx : hit.bubbles.findIndex((b) => b.text === ai);
+      if (i < 0 && ai) i = hit.bubbles.findIndex((b) => b.text.includes(ai));
+      const text = i >= 0 && ai ? hit.bubbles[i].text.replace(ai, () => fix) : fix;
       if (i < 0 && src) i = hit.bubbles.findIndex((b) => b.src === src);
+      const mv = hit.moves, was = lineKey(n > 1 ? ai + '#' + n : ai), at = lineKey(fix); // a line you had also moved keeps its spot under its new words
+      if (mv?.[was] && at !== was) { mv[at] = mv[was]; delete mv[was]; }
       if (i >= 0) { hit.bubbles[i] = { ...hit.bubbles[i], text }; await chrome.storage.local.set({ [key]: hit }); }
     }
   }
   if (site) {
-    const m = await loadMem(site);
-    m.examples = (m.examples || []).filter((e) => e.ai !== ai).concat({ src: String(src).slice(0, 200), ai: String(ai).slice(0, 200), fix: fix.slice(0, 200) });
-    if (seriesLabel) m.label = seriesLabel; // a memory created by a correction had no name (shown as an id)
-    await saveMem(site, m);
+    await changeMem(site, (m) => ({
+      ...m, label: seriesLabel || m.label, // a memory created by a correction had no name (shown as an id)
+      examples: (m.examples || []).filter((e) => e.ai !== ai).concat({ src: String(src).slice(0, 200), ai: String(ai).slice(0, 200), fix: fix.slice(0, 200) }),
+    }));
   }
   return { ok: true };
 }
@@ -1409,8 +1484,8 @@ async function inject(tabId, quiet = false) {
 }
 // Auto sites: every page load on a host the user switched on starts translating by itself, so a reader
 // never has to open the popup per chapter. quiet: no "no manga page here" notice on the site's other pages.
-// same as MD_READER in series.js: a chapter page, not the site's home/search/series pages
-const READER_URL = /\/(chapter|chap|ch|read|reader|viewer|episode|ep)(\/|[-_.]?\d)|[-_](chapter|chap|ch|episode|ep)[-_.]?\d/i;
+// same as mdIsReader in series.js (tests/unit/audit.test.js keeps them equal): a chapter page, not the site's home/search/series pages
+const READER_URL = /\/(chapters?|chap|ch|read|reader|viewer|episodes?|ep)(\/(?!page(?:\/|$))[^/]|[-_.]?\d)|[-_](chapter|chap|ch|episode|ep)[-_.]?\d/i;
 chrome.tabs?.onUpdated.addListener(async (tabId, info, tab) => {
   // 'complete' = full page load; info.url alone = a single-page site moving into a chapter (MangaDex)
   if ((info.status !== 'complete' && !info.url) || !/^https?:/.test(tab.url || '')) return;

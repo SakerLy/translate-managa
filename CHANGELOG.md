@@ -33,6 +33,43 @@ Mọi thay đổi đáng chú ý của Manga Dịch. Định dạng theo [Keep a
 - Groq dùng chế độ JSON object (chế độ nghiêm ngặt làm hỏng câu trả lời của qwen3.8 2/5 lần); model chỉ đọc chữ (gpt-oss) dùng được làm model trau chuốt.
 
 ### Sửa lỗi
+
+**Dịch kịp người đọc (12/2026)**
+- Trang hiện bản nháp là nhường chỗ ngay cho trang sau; trước đây giữ chỗ tới khi trau chuốt xong nên các trang sau phải đợi.
+- Trang đang xem luôn được dịch trước, kể cả khi lật nhanh hoặc nhảy trang. Trang đã lướt qua mà chưa gọi AI thì được rút khỏi hàng đợi, không tốn lượt gọi.
+- Đọc 3 ảnh cùng lúc thay vì 2 (số lượt gọi mỗi trang không đổi). Trang web tải ảnh muộn (lazy) được tải sớm đúng số trang dịch trước.
+
+**Dán chữ khớp khung (12/2026)**
+- Lớp phủ đúng màu giấy: trước lệch xám (249 trên giấy 255) và loang quanh chữ; viền mờ của chữ cũ cũng không còn lộ ra.
+- Xoá được cả chữ dính vào viền bong bóng hoặc khung tranh ("BERNIAT", "KAMARMU"), viền giữ nguyên.
+- Bộ dò chữ gom theo từng tờ giấy và từng cột: không còn gộp hai bong bóng hay gộp chữ với tóc, nét gạch; tìm thêm được bong bóng nhỏ.
+- Cỡ chữ thoại đều nhau trong một trang; chỉ khác khi chữ gốc to hoặc nhỏ hơn hẳn. Không còn chữ bị ép dưới 8px.
+**Rà soát toàn bộ (12/2026)** - mỗi lỗi được tái hiện trước khi sửa, test ở `tests/unit/audit.test.js`
+- Trí nhớ theo bộ:
+  - Câu bạn sửa, hoặc cặp xưng hô bạn xoá, trong lúc AI đang trau chuốt một trang không còn bị trang đó ghi đè.
+  - Xưng hô của bộ vừa đọc không còn lẫn sang bộ mở tiếp trong cùng tab.
+  - Bảng xưng hô dài không còn bị cắt giữa dòng hay bỏ mất cặp mới; khi đầy thì bỏ cặp lâu không gặp nhất.
+  - Trang không có lời thoại không còn làm hỏng bảng xưng hô.
+  - Địa chỉ dạng `/manga/123/ten-truyen/chapter-1` và `/chapters/<id>` được nhận đúng bộ (trước đây các bộ dùng chung, hoặc mỗi chương một trí nhớ). Bộ có địa chỉ dạng số sẽ bắt đầu trí nhớ mới.
+- Tốn lượt gọi:
+  - Trang đã huỷ, hoặc dừng khi ảnh còn đang tải, không còn bị gửi đi hay thử lại.
+  - Trang đang xem chờ đúng thời gian server báo ("try again in 18s") thay vì dùng hết 3 lần thử trong tích tắc; "reset after 2h" không còn bị hiểu là 2 giây.
+  - Bước trau chuốt bị chặn lượt không còn gọi tới 9 lần cho một trang.
+  - Đổi model khi trang đang chờ trau chuốt: không gọi model cũ nữa.
+  - Trình đọc xếp trang ngang không còn dịch cả chương một lúc.
+  - Trên site tự dịch, bấm "Dừng" thì sang chương mới vẫn dừng.
+- Câu trả lời của model: đọc được trau chuốt có `<think>`; trả thiếu câu thì hỏi lại một lần thay vì lặng lẽ giữ bản nháp; không mất câu cuối khi luồng thiếu dấu xuống dòng; cổng không đóng kết nối sau `[DONE]` không còn bị tính là lỗi.
+- Sửa và kéo câu:
+  - Hai câu giống nhau trên một trang ("Hả?") được sửa và kéo riêng từng câu.
+  - Sửa câu dịch bù không còn đổi nhầm câu khác trên trang.
+  - Câu sửa hoặc kéo khi còn là bản nháp được giữ lại ở bản chốt.
+  - Phím mũi tên khi đang sửa câu không còn lật trang.
+- Tắt rồi bật lại SFX: chữ hiện lại đủ, lúc tắt không để lại ô trống trên tranh.
+- Trang huỷ khi đã có bản nháp dịch tiếp được bằng nút hoặc phím tắt.
+- Một chương tiếng Việt ở `/read/ten-truyen/12` không còn làm các chương sau bị bỏ qua.
+- Nhẹ máy hơn: điểm ảnh của trang ở xa màn hình được giải phóng (chương 12 trang: 83 MB → 21 MB).
+- Trang cài đặt: chuyển nhanh sang nhà cung cấp hoặc bộ khác không làm mất chữ vừa gõ; mở hai tab cài đặt không ghi đè lên nhau.
+
 **Đặt chữ và xoá chữ**
 - Đặt chữ có hệ thống hơn: mọi quyết định xoá chữ gốc / phủ khối / đặt ô / cỡ ô nằm trong một hàm (fit.js `planLine`), dùng chung cho dịch tự động, kéo thả và tải lại; đo được ngoại tuyến bằng `tests/live/placement.js` (page 4, 17 câu trả lời model đã lưu). Trước → sau: chữ gốc còn lộ 4,2% → 3,9%, câu chữ quá nhỏ 16 → 13.
   - Chữ dịch nhỏ vì bị nhét vào đúng khung chữ gốc (lòng bong bóng chỉ tìm được ở 24/188 câu): giờ ô mở ra khoảng giấy trắng quanh chữ gốc tới viền bong bóng, hoặc cả lòng bong bóng khi tìm được và không có câu nào khác trong đó.
