@@ -15,16 +15,30 @@
     // A manual press binds translation to the series on screen now (a new series needs its own press).
     window.__md.resume(true);
     for (const o of [...window.__md.overlays]) {
-      if (o.img.dataset.mdDone === 'err' || o.img.dataset.mdDone === 'cancel') { o.el.remove(); window.__md.overlays.splice(window.__md.overlays.indexOf(o), 1); delete o.img.dataset.mdDone; }
+      if (o.img.dataset.mdDone === 'err' || o.img.dataset.mdDone === 'cancel') o.again();
     }
     return window.__md.pump();
   }
 
   const overlays = [];
+  const redo = new WeakMap(); // img -> what you corrected or moved on a draft that was cancelled, for its next translation
   const texts = new WeakMap(); // img -> its translated lines, used as the next page's context
   const shownWhy = new Set(); // polish-failure reasons already told to the reader
   let active = 0;
   const srcOf = (img) => img.currentSrc || img.src;
+  // Where the picture itself is shown: "object-fit: contain" centres it in a bigger <img>, and every line landed beside its
+  // bubble. A page kept under another one with "visibility: hidden" is a preloaded page, not one on screen.
+  // shortcut: an <img> with its own padding or border is not measured inside it, subtract them if a reader has one
+  const rectOf = (img) => {
+    const r = img.getBoundingClientRect(), cs = getComputedStyle(img), W = img.naturalWidth, H = img.naturalHeight;
+    if (cs.visibility === 'hidden') return { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
+    if (!r.width || !W || !/^(contain|scale-down)$/.test(cs.objectFit)) return r;
+    const k = Math.min(r.width / W, r.height / H, cs.objectFit === 'contain' ? Infinity : 1), width = W * k, height = H * k;
+    const [x, y] = (cs.objectPosition || '50% 50%').split(' ');
+    const at = (v, room) => (/%$/.test(v) ? room / 100 : 1) * (parseFloat(v) || 0);
+    const left = r.left + at(x, r.width - width), top = r.top + at(y, r.height - height);
+    return { left, top, right: left + width, bottom: top + height, width, height };
+  };
   // Memory key: the series being read (series.js), re-read on every page because readers like MangaDex
   // switch series without a page load. Falls back to the hostname when the series can't be told.
   const SITE = location.hostname.replace(/^www\./, '');
@@ -74,7 +88,8 @@
 
   const css = document.createElement('style');
   css.textContent = `
-    .md-layer{position:fixed;pointer-events:none;z-index:2147483646;--md-font:"Segoe UI",Arial,sans-serif}
+    .md-layer{--md-deep:oklch(from var(--md-pick,#2f7a52) min(l,.48) min(c,.15) h);--md-pale:oklch(from var(--md-pick,#2f7a52) max(l,.84) min(c,.1) h);
+      position:fixed;pointer-events:none;z-index:2147483646;--md-font:"Segoe UI",Arial,sans-serif}
     .md-layer.manga-font{--md-font:"MangaDich","Segoe UI",Arial,sans-serif}
     .md-patch{position:absolute;pointer-events:none;image-rendering:auto}
     .md-patch.off{display:none}
@@ -87,12 +102,16 @@
        blocks over a face and a cheek) - outlined text on no background */
     .md-b.k-sfx:not(.clean){background:transparent!important;box-shadow:none!important}
     .md-b.k-sfx,.md-b.clean.k-art{text-shadow:0 0 2px var(--md-bg),0 0 2px var(--md-bg),0 0 3px var(--md-bg),0 0 4px var(--md-bg)}
-    .md-b.editing{outline:2px solid #ff6740;cursor:text;background:#fffffff2!important;color:#111!important;text-shadow:none!important}
-    .md-b.off{opacity:.08}
+    .md-b.md-edge{color:#111!important;-webkit-text-stroke:.26em #fff;paint-order:stroke fill;stroke-linejoin:round;overflow:visible;text-shadow:none!important}
+    .md-b.md-edge.editing,.md-b.md-edge.off{-webkit-text-stroke:0}
+    .md-b.editing{outline:2px solid var(--md-deep);cursor:text;background:#fffffff2!important;color:#111!important;text-shadow:none!important}
+    .md-b.off{color:transparent!important;background:transparent!important;box-shadow:none!important;text-shadow:none!important}
+    .md-b.off:hover{outline:1.5px dashed var(--md-deep)}
+    .md-b:focus-visible,.md-miss:focus-visible,.md-retry:focus-visible{outline:3px solid var(--md-deep);box-shadow:0 0 0 5px #fff!important}
     .md-b{touch-action:none;user-select:none}
     .md-b.md-wait{visibility:hidden}
-    .md-b.md-float{background:transparent!important;box-shadow:none!important;text-shadow:0 0 2px #fff,0 0 2px #fff,0 0 3px #fff,0 0 4px #fff;color:#111!important}
-    .md-b.dragging{cursor:grabbing;opacity:.85;outline:2px dashed #ff6740}
+    .md-b.md-float:not(.off){background:transparent!important;box-shadow:none!important;text-shadow:0 0 2px #fff,0 0 2px #fff,0 0 3px #fff,0 0 4px #fff;color:#111!important}
+    .md-b.dragging{cursor:grabbing;opacity:.85;outline:2px dashed var(--md-deep)}
     .md-b.st-small,.md-b.st-whisper{line-height:1.05;letter-spacing:-.2px}
     .md-b.st-big{line-height:1.05;font-weight:800}
     .md-b.st-shout{line-height:1;font-weight:800;font-style:italic;letter-spacing:.5px}
@@ -101,13 +120,15 @@
        one-or-two-words-per-line column scanlators use (live report: a logo and a name label in tiny vertical text) */
     .md-b.k-box{border-radius:2px}
     .md-b.k-art{border-radius:40%/30%;box-shadow:0 0 6px 5px var(--md-bg,#fff)}
-    .md-status{position:absolute;top:4px;left:4px;max-width:calc(100% - 24px);background:#000c;color:#fff;font:12px/1.4 sans-serif;padding:4px 8px;border-radius:4px;pointer-events:auto}
-    .md-retry.ghost{background:#ffffff26}
-    .md-miss{position:absolute;transform:translate(-50%,-50%);width:22px;height:22px;border-radius:50%;border:1.5px solid #ff6740;
-      background:#fffc;color:#ff6740;font:700 15px/18px sans-serif;padding:0;cursor:pointer;pointer-events:auto;opacity:.4;z-index:2}
-    .md-miss:hover{opacity:1}
-    .md-retry{margin-left:6px;padding:2px 10px;border:0;border-radius:4px;background:#ff6740;color:#fff;font:600 12px sans-serif;cursor:pointer}`;
-  document.head.append(css);
+    .md-status{position:absolute;top:4px;left:4px;max-width:calc(100% - 24px);background:#1c1f22f0;color:#fff;font:13px/1.45 "Segoe UI",system-ui,sans-serif;padding:6px 6px 6px 12px;border-radius:8px;pointer-events:auto}
+    .md-status .md-retry.ghost{background:transparent;color:#fff;box-shadow:inset 0 0 0 1px #ffffff80}
+    .md-miss{position:absolute;transform:translate(-50%,-50%);width:26px;height:26px;border-radius:50%;border:2px solid var(--md-deep);
+      background:#fff;color:var(--md-deep);font:700 17px/20px sans-serif;padding:0;cursor:pointer;pointer-events:auto;opacity:.7;z-index:2}
+    .md-miss:hover,.md-miss:focus-visible{opacity:1}
+    .md-retry{margin-left:10px;min-height:26px;padding:2px 12px;border:0;border-radius:6px;background:var(--md-pale);color:#1c1f22;font:600 13px "Segoe UI",system-ui,sans-serif;cursor:pointer}`;
+  const tint = document.createElement('style'); // the colour chosen in the settings; ui.css makes the same two shades from it
+  const setTint = (v) => { tint.textContent = /^#[0-9a-f]{6}$/i.test(v) ? `.md-layer{--md-pick:${v}}` : ''; };
+  document.head.append(css, tint);
 
   // Chống đè nhau: model trả box chồng nhau (ảnh chụp lỗi thật: 2 khung giao 35x170px) -> dịch
   // khung NHỎ hơn ra hướng còn trống gần nhất. Khung to giữ vị trí (thường khớp bong bóng thật).
@@ -148,15 +169,17 @@
       const o = overlays[i];
       if (!o.img.isConnected || srcOf(o.img) !== o.src) { // page changed (reader reused the <img>)
         o.el.remove(); overlays.splice(i, 1); delete o.img.dataset.mdDone;
+        if (o.busy) quiet({ type: 'cancel', tag: o.tag }); // gone from the page: not read if its turn has not come, its crops neither
       }
     }
-    const rects = overlays.map((o) => o.img.getBoundingClientRect()); // all read before any is written: no layout per page
+    const rects = overlays.map((o) => rectOf(o.img)); // all read before any is written: no layout per page
     for (const [i, o] of overlays.entries()) {
       const r = rects[i];
       const far = r.bottom < -2 * innerHeight || r.top > 3 * innerHeight || r.right < -2 * innerWidth || r.left > 3 * innerWidth;
       if (o.px && o.settled !== false && !o.busy && (!r.width || far)) o.px = null; // pixels()
       if (o.stale && r.width && !far) { o.stale = false; o.redraw?.(); }
       o.el.style.display = r.width ? '' : 'none';
+      o.el.inert = !(r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth) && !o.el.querySelector('.editing'); // Tab goes to the lines you can see
       Object.assign(o.el.style, { left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' });
       if (r.width && o.fitW !== r.width) { o.fitW = r.width; o.el.querySelectorAll('.md-b').forEach(fit); harmonize(o.el); } // refit only on resize
     }
@@ -326,7 +349,9 @@
     if (plain.length < 2) return;
     const lhs = plain.map((b) => +b.dataset.lh).filter(Boolean).sort((a, z) => a - z), lh = lhs[lhs.length >> 1];
     const weight = (b) => { const r = b.dataset.lh / lh; return r >= 1.5 ? Math.min(r, 1.8) : r <= 0.65 ? 0.8 : 1; };
-    const sizes = plain.map((b) => parseFloat(b.style.fontSize) / weight(b)).sort((a, z) => a - z);
+    // (a box at the smallest size never fitted its words: on a page of two it took the other bubble from 24px to 7px)
+    const sizes = plain.filter((b) => parseFloat(b.style.fontSize) > 8).map((b) => parseFloat(b.style.fontSize) / weight(b)).sort((a, z) => a - z);
+    if (!sizes.length) return;
     const size = sizes[Math.floor(sizes.length * 0.35)];
     for (const b of plain) {
       const want = Math.round(size * weight(b));
@@ -396,7 +421,7 @@
       // The page you are reading jumps the queue: without `urgent` its crop call went behind the pages queued
       // ahead of it and its missing bubbles appeared only after the next pages were done (user report). A "+"
       // press is always urgent. Judged now, not when the page started: you may have turned the page since.
-      const r0 = img.getBoundingClientRect(), urgent = !!only || (r0.width > 0 && r0.bottom > 0 && r0.top < innerHeight && r0.right > 0 && r0.left < innerWidth);
+      const r0 = rectOf(img), urgent = !!only || (r0.width > 0 && r0.bottom > 0 && r0.top < innerHeight && r0.right > 0 && r0.left < innerWidth);
       const r = await chrome.runtime.sendMessage({ type: 'translate', data: sheet.toDataURL('image/jpeg', 0.9).split(',')[1], mime: 'image/jpeg', w: sheet.width, h: sheet.height,
         context: have.map((b) => b.text).join('\n'), site: (o.series || series()).key, seriesLabel: (o.series || series()).label, part: true, tag: o.tag, urgent });
       o.recoverError = r.error || ''; // the reader's "+" says why nothing came back
@@ -431,8 +456,8 @@
         found = found.filter((b) => !(b.fit === 'kept' && lum(b) > 200));
       }
     } catch { /* recovery is best-effort */ }
+    if (o.cancelled) return []; // its note now holds "Dịch lại"
     o.status.remove();
-    if (o.cancelled) return [];
     // a recovered box landing on text another box already holds is the model re-reading it: drop it
     return found.filter((b) => !covered({ x: b.x + b.w * 0.25, y: b.y + b.h * 0.25, w: b.w * 0.5, h: b.h * 0.5 }));
   }
@@ -445,8 +470,8 @@
     const pages = [], rects = [];
     for (const i of document.images) {
       if (!i.complete || i.naturalWidth < 400 || i.naturalHeight < 400) continue;
-      const r = i.getBoundingClientRect();
-      if (r.width && r.width < 200) continue;
+      const w = i.getBoundingClientRect().width, r = rectOf(i);
+      if (w && w < 200) continue;
       // Only chapter pages cost tokens (live reports: the home page banner, a series page's covers). Not a
       // known chapter URL - MangaDex also moves to its home page without reloading - means: auto-started
       // tabs skip everything; a manual start only takes images shown like a reader page, portrait and at
@@ -496,23 +521,20 @@
     const cancelBtn = document.createElement('button');
     cancelBtn.className = 'md-retry ghost';
     cancelBtn.textContent = 'Huỷ';
+    cancelBtn.title = 'Huỷ dịch trang này, các trang khác vẫn dịch';
     o.cancel = () => {
       if (!o.busy || o.cancelled) return;
       o.cancelled = true; o.busy = false;
       clearInterval(timer);
       quiet({ type: 'cancel', tag: o.tag });
       img.dataset.mdDone = 'cancel'; // not picked again until "Dịch lại", the popup or the shortcut
-      if (el.querySelector('.md-b')) { status.remove(); return; } // a draft is already up: keep it
       const again = document.createElement('button');
       again.className = 'md-retry';
       again.textContent = 'Dịch lại';
-      again.onclick = () => { // same as Thử lại: drop the overlay, let next() pick the page up
-        const k = overlays.indexOf(o);
-        if (k >= 0) overlays.splice(k, 1);
-        o.el.remove(); delete img.dataset.mdDone; window.__md.resume(); pump();
-      };
-      status.replaceChildren('Đã huỷ dịch trang này', again);
-      el.replaceChildren(status);
+      again.onclick = () => { window.__md.resume(); o.again(); };
+      const draft = el.querySelector('.md-b'); // already up: keep it
+      status.replaceChildren(draft ? 'Đã dừng ở bản nháp' : 'Đã huỷ dịch trang này', again);
+      if (draft) el.append(status); else el.replaceChildren(status);
     };
     cancelBtn.onclick = (e) => { e.stopPropagation(); o.cancel(); };
     o.say = (text) => { if (!o.cancelled) { status.replaceChildren(text, cancelBtn); el.append(status); } };
@@ -520,11 +542,16 @@
     const again = () => {
       const k = overlays.indexOf(o); // -1 if the reader already dropped this page; splice(-1) would hit another page
       if (k >= 0) overlays.splice(k, 1);
+      el.querySelector('.editing')?.blur();
+      if (o.lines) redo.set(img, { src: o.src, lines: o.lines, moves: o.moves });
       o.el.remove(); delete img.dataset.mdDone; pump();
     };
     o.again = again;
+    const was = redo.get(img)?.src === o.src ? redo.get(img) : {};
+    redo.delete(img);
     // Not sent to the AI (no text on the page, or the chapter is already Vietnamese): a small badge with an override.
     o.skip = (text, onForce) => {
+      if (!overlays.includes(o)) return; // the answer came after the reader put another page in this <img>
       o.redraw = null;
       img.dataset.mdDone = 'skip'; // not '1': "Vẫn dịch" must be able to retry it
       status.textContent = text;
@@ -557,7 +584,7 @@
       o.lines = all;
       o.redraw = () => {
         pixels(o); draw(all, faded, quick);
-        if (o.busy) el.append(status); // still being polished: keep its note and "Huỷ"
+        if (o.busy || o.cancelled) el.append(status); // still being polished, or stopped at the draft: keep its note and button
         o.offer?.();
       };
       el.replaceChildren();
@@ -566,7 +593,12 @@
       patches.style.cssText = 'position:absolute;inset:0;pointer-events:none';
       el.append(patches);
       if (!list.length) { // say so instead of silently clearing the status
-        status.textContent = 'Không thấy chữ nào để dịch trên trang này';
+        status.textContent = o.marked ? 'AI chưa đọc được chữ trên trang này' : 'Không thấy chữ nào để dịch trên trang này';
+        if (o.marked && !faded) { // the page does have lettering
+          const reread = document.createElement('button');
+          reread.className = 'md-retry'; reread.textContent = 'Đọc lại'; reread.onclick = again;
+          status.append(reread);
+        }
         el.append(status);
       }
       // tách các khung chồng nhau TRƯỚC khi vẽ (lỗi "khung dịch đè lên nhau" trong ảnh chụp)
@@ -601,7 +633,8 @@
         b.dataset.ar = t.w / t.h;
         if (t.lh || pageLh) b.dataset.lh = t.lh || pageLh;
         b.dataset.box = JSON.stringify([t.x, t.y, t.w, t.h]);
-        b.title = 'Bấm: ẩn/hiện bản dịch · Bấm đúp: sửa câu · Kéo: di chuyển · Kéo mép/góc: đổi cỡ · Alt+bấm: trả về chỗ tự động';
+        b.title = 'Bấm để xem bản gốc, bấm lại để hiện bản dịch\nBấm đúp để sửa câu\nKéo để di chuyển, kéo mép để đổi cỡ, Alt+bấm để trả về chỗ cũ';
+        b.tabIndex = 0; b.role = 'button'; // keyboard: Enter shows the original, F2 edits (a mouse press never focuses it: onpointerdown)
         Object.assign(b.style, { left: t.x + '%', top: t.y + '%', width: t.w + '%', height: t.h + '%' },
           t.bg && { background: t.bg, color: t.fg }); // dark/coloured bubbles keep their look
         if (faded) b.style.opacity = '.75';
@@ -664,6 +697,7 @@
           const near = [...el.querySelectorAll('.md-b')].filter((q) => q !== b && q.dataset.box).map((q) => { const [qx, qy, qw, qh] = JSON.parse(q.dataset.box); return { x: qx, y: qy, w: qw, h: qh }; });
           const p = planLine(o.px, f, [f, ...near], blocks, [f.x, f.y, f.w, f.h], false);
           if (p.patch) addPatch(p.patch);
+          b.classList.toggle('md-edge', !!p.outline);
           if (keep) return;
           const box = p.box || [f.x, f.y, f.w, f.h];
           if (f.bg) { b.style.setProperty('--md-bg', f.bg); Object.assign(b.style, { background: f.bg, color: f.fg || '' }); }
@@ -681,6 +715,8 @@
           // the decisions live in fit.js planLine (pixels only, measured offline by tests/live/placement.js)
           const p = planLine(o.px, t, separated, blocks, JSON.parse(b.dataset.box), !!b.dataset.user);
           if (p.patch) addPatch(p.patch);
+          b.classList.toggle('md-edge', !!p.outline);
+          if (p.bg) { b.style.setProperty('--md-bg', p.bg); Object.assign(b.style, { background: p.bg, color: p.fg || '' }); }
           if (p.box) {
             Object.assign(b.style, { left: p.box[0] + '%', top: p.box[1] + '%', width: p.box[2] + '%', height: p.box[3] + '%' }, p.deg && { transform: `rotate(${p.deg}deg)` });
             b.dataset.box = JSON.stringify(p.box); b.dataset.ar = p.box[2] / p.box[3];
@@ -772,20 +808,22 @@
             return;
           }
           if (b.classList.contains('editing')) return;
-          b.classList.toggle('off'); patch?.classList.toggle('off', b.classList.contains('off'));
+          b.ariaPressed = String(b.classList.toggle('off')); patch?.classList.toggle('off', b.classList.contains('off'));
         };
         // Double-click: fix the line. The fix replaces it in the cache and becomes an example the AI imitates
         // on the next pages of this series.
         b.ondblclick = (e) => {
           e.stopPropagation();
-          b.classList.remove('off'); patch?.classList.remove('off');
+          b.classList.remove('off'); b.ariaPressed = 'false'; patch?.classList.remove('off');
           b.classList.add('editing'); b.classList.remove('shaped');
-          b.textContent = b.dataset.raw; b.contentEditable = 'plaintext-only';
+          b.textContent = b.dataset.raw; b.contentEditable = 'plaintext-only'; b.role = 'textbox';
           b.focus();
+          toast('Sửa câu dịch: Enter hoặc bấm ra ngoài để lưu, Esc để bỏ.');
           const done = (save) => {
-            b.contentEditable = 'false'; b.classList.remove('editing');
+            b.contentEditable = 'false'; b.classList.remove('editing'); b.role = 'button';
             const fix = b.textContent.replace(/\s+/g, ' ').trim();
             if (save && fix && fix !== t.text) {
+              toast('Đã lưu. AI sẽ theo cách sửa này ở các trang sau.');
               quiet({ type: 'correct', site: (o.series || series()).key, seriesLabel: (o.series || series()).label, key: t.rec || o.key, src: t.src || '', ai: t.text, idx: t.idx, n: t.n, fix }); // a recovered line is stored with its crop, not with the page
               const kept = list.find((x) => x !== t && x.text === t.text && x.n === t.n); // t is a copy (trimOverlaps): a redraw brought the old words back
               if (kept) Object.assign(kept, { text: fix, n: 1, ...(!o.key && { fix }) }); // no key: still a draft, the final text takes it over
@@ -798,8 +836,17 @@
             }
             b.textContent = b.dataset.raw; fit(b);
           };
-          b.onkeydown = (k) => { k.stopPropagation(); /* the reader's shortcuts: an arrow key turned the page mid-edit */ if (k.key === 'Enter' && !k.shiftKey) { k.preventDefault(); b.blur(); } if (k.key === 'Escape') { b.textContent = t.text; b.blur(); } };
           b.onblur = () => { b.onblur = null; done(true); };
+        };
+        b.onkeydown = (k) => {
+          if (b.classList.contains('editing')) {
+            k.stopPropagation(); // the reader's shortcuts: an arrow key turned the page mid-edit
+            if (k.key === 'Enter' && !k.shiftKey) { k.preventDefault(); b.blur(); }
+            if (k.key === 'Escape') { b.textContent = t.text; b.blur(); }
+          } else if (k.key === 'Enter' || k.key === ' ' || k.key === 'F2') {
+            k.preventDefault(); k.stopPropagation();
+            if (k.key === 'F2') b.ondblclick(k); else b.click();
+          }
         };
         made.push(b);
       }
@@ -829,11 +876,13 @@
       o.clean = clean; // none: the page's pixels can't be read at all
       o.px = enc.px; delete enc.px; // held by o only, so place() can free it
       const px = !!o.px;
+      o.marked = !!msg.marks;
       // Textless pages (cover art, full-page illustrations) cost a full API call for nothing.
       // The pixel detector runs locally on the same ImageData the fit already uses; when it says
       // no text, show a small badge with an override instead of calling the model. A tainted
-      // canvas (px == null) can't be checked, so those pages always translate.
-      if (px && typeof hasText === 'function' && window.__md.textOnly && !forced && !hasText(o.px).has) {
+      // canvas (px == null) can't be checked, so those pages always translate. A page with a text block found for the
+      // numbered frames is never skipped: hasText alone dropped 13 of 107 pages with a single line on them.
+      if (px && typeof hasText === 'function' && window.__md.textOnly && !forced && !msg.marks && !hasText(o.px).has) {
         o.skip('Trang không có chữ - bỏ qua để tiết kiệm lượt gọi');
         return;
       }
@@ -851,10 +900,10 @@
       // saved, and the next text put it back (live report). Polish rewrites the words, never
       // the source text or the box: found by both. A line split over bubbles needs its box, the piece is not the sentence.
       const carry = (list, saved) => {
-        const moves = o.moves || {}, pairs = [];
+        const moves = { ...was.moves, ...o.moves }, pairs = [];
         o.moves = { ...saved };
         number(list);
-        for (const d of o.lines || []) {
+        for (const d of [...(was.lines || []), ...(o.lines || [])]) {
           const box = moves[lineKey(spot(d))], same = list.filter((x) => (x.src || '') === (d.src || ''));
           const ln = same.find((x) => Math.abs(x.x - d.x) < 0.5 && Math.abs(x.y - d.y) < 0.5) || same.find((x) => x.idx === d.idx && !x.split && !d.split);
           if (!ln || (!box && !d.fix)) continue;
@@ -888,7 +937,7 @@
       let early = null; // the missed-text pass, started on the draft's boxes while polish still runs
       draft.then((bubbles) => { // read pass done, polish still running: show the draft now
         o.waiting = false;
-        texts.set(img, bubbles.map((b) => b.text).join('\n')); // the next page is read now: context for it
+        if (overlays.includes(o)) texts.set(img, bubbles.map((b) => b.text).join('\n')); // the next page is read now: context for it
         free();
         if (stage !== 'waiting' || o.cancelled || !px || typeof fitBubbles !== 'function') return;
         stage = 'draft';
@@ -905,7 +954,7 @@
       const res = await final;
       if (o.cancelled) return;
       // the model was changed in the settings while this page waited for the old one: translate it again, quietly
-      if (res.restart) { again(); return; }
+      if (res.restart) { if (overlays.includes(o)) again(); return; } // (the <img> shows another page now: it has its own request)
       if (res.error) throw new Error(res.error);
       if (res.vi) { // the model read Vietnamese: this page stays as it is, and so does the rest of the chapter
         const ch = o.chapter;
@@ -915,6 +964,7 @@
         o.skip(VI_SKIP, force);
         return;
       }
+      if (!overlays.includes(o)) return; // another page is in this <img> now, its lines are not that page's context
       el.querySelector('.editing')?.blur(); // saves what you are typing before the final text replaces the draft
       o.key = res.key;
       // the polish pass kept failing: the draft is shown and the AI learnt nothing from this page - say so,
@@ -1036,7 +1086,8 @@
           const m = document.createElement('button');
           m.className = 'md-miss';
           m.textContent = '+';
-          m.title = 'Chỗ này còn chữ chưa dịch - bấm để dịch riêng chỗ này';
+          m.title = 'Còn chữ chưa dịch ở đây. Bấm để dịch riêng chỗ này';
+          m.ariaLabel = m.title;
           Object.assign(m.style, { left: t.x + t.w / 2 + '%', top: t.y + t.h / 2 + '%' });
           m.onclick = async (e) => {
             e.stopPropagation();
@@ -1064,11 +1115,12 @@
         el.replaceChildren(status);
         return;
       }
-      status.textContent = 'Lỗi: ' + String(e.message).split('\n')[0].slice(0, 160);
+      status.textContent = 'Chưa dịch được trang này. ' + String(e.message).split('\n')[0].slice(0, 160);
+      status.title = String(e.message);
       const retry = document.createElement('button');
       retry.className = 'md-retry';
       retry.textContent = 'Thử lại';
-      retry.onclick = again; // covers timeouts too
+      retry.onclick = () => { window.__md.resume(); again(); }; // covers timeouts too; also after "Dừng": it only took the message away
       o.failed = true; o.redraw = null;
       status.append(retry);
       el.replaceChildren(status);
@@ -1088,7 +1140,7 @@
   let boundKey = null, boundPath = '', lastUrl = location.href, checking = false;
   const leftSeries = (why) => {
     stop();
-    toast(why + ' - bấm nút Manga Dịch (hoặc Alt+Shift+D) để dịch tiếp.');
+    toast(why + ' - bấm nút Dịch Manga (hoặc Alt+Shift+D) để dịch tiếp.');
   };
   const checkPlace = async () => {
     checking = true;
@@ -1098,9 +1150,10 @@
       if (boundKey && s.key !== boundKey && s.key !== SITE) leftSeries('Đã dừng dịch vì bạn chuyển sang bộ truyện khác');
     } finally { checking = false; }
   };
+  let ready = false; // your switches have been read: a page judged by the defaults could be skipped or paid for against them
   function pump() {
     if (!stopped && !window.__mdQuiet && location.href !== lastUrl) { lastUrl = location.href; checkPlace().then(() => pump()); return; }
-    if (checking) return;
+    if (checking || !ready) return;
     // extension reloaded/updated under this tab: every chrome.* call now throws, so stop picking pages
     if (!stopped && !alive()) { stopped = true; toast('Extension vừa được cập nhật - bấm F5 để dịch tiếp'); return; }
     while (!stopped) {
@@ -1156,19 +1209,26 @@
   };
   loadFont();
 
+  // for the popup: the pages this reader has loaded, by what became of them (mdDone is '1' from the start: busy comes first)
+  const progress = () => {
+    const n = { running: !stopped, busy: 0, done: 0, failed: 0, cancelled: 0, skipped: 0 };
+    for (const o of overlays) n[o.busy ? 'busy' : { err: 'failed', cancel: 'cancelled', skip: 'skipped' }[o.img.dataset.mdDone] || 'done']++;
+    return n;
+  };
   bindHere();
-  window.__md = { overlays, pump, setSfx, stop: () => { held = true; stop(); }, resume, held: () => held, running: () => !stopped, textOnly: true, sfx: true, recover: true, site: SITE };
-  chrome.storage.local.get(['sfx', 'textOnly', 'recover', 'ahead', 'skipVi']).then((s) => {
+  window.__md = { overlays, pump, setSfx, stop: () => { held = true; stop(); }, resume, held: () => held, running: () => !stopped, progress, textOnly: true, sfx: true, recover: true, site: SITE };
+  chrome.storage.local.get(['sfx', 'textOnly', 'recover', 'ahead', 'skipVi', 'accent']).then((s) => {
+    setTint(s.accent);
     window.__md.skipVi = s.skipVi ?? true;
     AHEAD = s.ahead ?? 2;
-    pump();
     window.__md.sfx = s.sfx ?? true;
     window.__md.textOnly = s.textOnly ?? true;
     window.__md.recover = s.recover ?? true;
-  });
+  }).catch(() => {}).then(() => { ready = true; pump(); });
   // the popup flips the switches while this script keeps running: apply them live
   chrome.storage.onChanged.addListener((ch, area) => {
     if (area !== 'local') return;
+    if (ch.accent) setTint(ch.accent.newValue);
     if (ch.sfx) setSfx(ch.sfx.newValue ?? true);
     if (ch.textOnly) window.__md.textOnly = ch.textOnly.newValue ?? true;
     if (ch.recover) window.__md.recover = ch.recover.newValue ?? true;
@@ -1179,15 +1239,17 @@
     if (ch.ahead) { AHEAD = ch.ahead.newValue ?? 2; pump(); }
   });
   // small self-dismissing notice instead of alert(): never blocks the page; silent on auto-started sites
+  let note = null; // one at a time: they share the same corner
   const toast = (text) => {
-    const t = document.createElement('div');
+    note?.remove();
+    const t = note = document.createElement('div');
+    t.role = 'status';
     t.textContent = text;
     t.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:2147483647;max-width:320px;padding:10px 14px;border-radius:10px;'
-      + 'background:#1c1c1fee;color:#fff;font:13px/1.4 "Segoe UI",system-ui,sans-serif;box-shadow:0 4px 16px #0005;pointer-events:none';
+      + 'background:#1c1f22f0;color:#fff;font:14px/1.45 "Segoe UI",system-ui,sans-serif;box-shadow:0 4px 16px #0005;pointer-events:none';
     document.body.append(t);
-    setTimeout(() => t.remove(), 4000);
+    setTimeout(() => t.remove(), 2500 + text.length * 45); // long enough to be read
   };
-  if (next()) { if (!window.__mdQuiet) toast('Manga Dịch: đang dịch trang này…'); }
-  else if (!window.__mdQuiet) toast('Manga Dịch: chưa thấy trang truyện nào - sẽ tự dịch khi trang truyện hiện ra.');
-  pump();
+  if (next()) { if (!window.__mdQuiet) toast('Dịch Manga: đang dịch trang này…'); }
+  else if (!window.__mdQuiet) toast('Dịch Manga: chưa thấy trang truyện nào - sẽ tự dịch khi trang truyện hiện ra.');
 })();

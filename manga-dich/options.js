@@ -11,15 +11,26 @@ const KEY_PAGES = {
   anthropic: 'https://console.anthropic.com/settings/keys',
   openai: 'https://platform.openai.com/api-keys',
 };
-const CUSTOM_HINT = 'Bắt buộc. Dán đúng Base URL trong tài liệu của server: phần địa chỉ đứng trước /chat/completions (mỗi bên một kiểu). Ví dụ trên máy bạn: Ollama http://localhost:11434/v1 · LM Studio http://localhost:1234/v1';
-const BASE_HINT = 'Để trống để dùng địa chỉ mặc định (chữ mờ). Cổng trung gian bán key nhiều hãng: chọn “Tùy chỉnh”.';
+const CUSTOM_HINT = 'Bắt buộc. Dán đúng địa chỉ trong tài liệu của server, phần đứng trước /chat/completions. Chạy trên máy bạn: Ollama là http://localhost:11434/v1, LM Studio là http://localhost:1234/v1.';
+const BASE_HINT = 'Để trống để dùng địa chỉ mặc định. Nếu mua key ở cổng trung gian, chọn “Tùy chỉnh” ở trên.';
+const NEXT = 'Xong. Quay lại trang truyện, bấm nút Dịch Manga trên trang (hoặc icon trên thanh công cụ) rồi bấm “Dịch trang này”.';
 
 let st, defaults = {};
 const prov = () => document.querySelector('input[name=provider]:checked')?.value || 'gemini';
 
+// ---------- menu: one section on screen at a time; the address keeps it, for F5 and the popup's "Sửa xưng hô" ----------
+const openTab = (id) => {
+  if (!$('tabs').querySelector(`[data-tab="${CSS.escape(id)}"]`)) id = 'ai';
+  for (const b of $('tabs').children) { const on = b.dataset.tab === id; if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); $(b.dataset.tab).hidden = !on; }
+  const url = new URL(location.href); url.searchParams.set('tab', id); history.replaceState(null, '', url);
+  scrollTo(0, 0);
+};
+for (const b of $('tabs').children) b.onclick = () => openTab(b.dataset.tab);
+openTab(new URLSearchParams(location.search).get('tab') || 'ai');
+
 // ---------- autosave ----------
 let savedTimer;
-const flashSaved = () => { $('saved').classList.add('on'); clearTimeout(savedTimer); savedTimer = setTimeout(() => $('saved').classList.remove('on'), 1400); };
+const flashSaved = () => { $('saved').textContent = 'Đã lưu'; $('saved').classList.add('on'); clearTimeout(savedTimer); savedTimer = setTimeout(() => $('saved').classList.remove('on'), 1400); };
 const store = async (obj) => { await chrome.storage.local.set(obj); flashSaved(); };
 // One timer per provider/series (the first argument): typing for the next one must not drop the save of the one before
 const debounce = (f, ms = 400) => { const t = {}; return (id, ...a) => { clearTimeout(t[id]); t[id] = setTimeout(() => f(id, ...a), ms); }; };
@@ -48,9 +59,11 @@ function showProvider(p) {
   $('model').value = st.models[p] || '';
   $('polish-model').value = (st.polishModels || {})[p] || '';
   $('polish-msg').textContent = '';
+  $('base-box').open = p === 'custom' || Boolean(st.bases[p]);
+  $('polish-box').open = Boolean($('polish-model').value);
   $('model-list').replaceChildren();
   $('models').hidden = true;
-  msg(st.models[p] ? `✓ Đang dùng ${st.models[p]}` : 'Nhập key (và Base URL nếu cần), rồi bấm “Tìm model tốt nhất”.', st.models[p] ? 'ok' : '');
+  msg(st.models[p] ? `Đang dùng ${st.models[p]}.` : 'Chưa dùng được: dán key rồi bấm “Tìm model tốt nhất”.');
 }
 
 // Read when typed, saved a moment later: switching provider in between must not lose the key or save it under the other one
@@ -151,7 +164,7 @@ $('find').onclick = async () => {
     const ok = rows.filter((r) => r.secs != null).sort((a, b) => a.secs - b.secs);
     if (ok.length) {
       await useModel(p, ok[0].m);
-      msg(`✓ Chọn ${ok[0].m} - nhanh nhất trong số đạt (${ok[0].secs.toFixed(1)}s).\nDịch thử: “${ok[0].sample}”`, 'ok');
+      msg(`✓ Đã chọn ${ok[0].m}, nhanh nhất trong số đạt (${ok[0].secs.toFixed(1)}s). Dịch thử: “${ok[0].sample}”\n${NEXT}`);
     } else msg('Chưa model nào đạt. Lỗi “quota/reset after…” nghĩa là cổng đang hết lượt: đợi một chút rồi thử lại, hoặc bấm “Thử” từng model.', 'err');
   } finally { if (my === run) $('find').disabled = false; }
 };
@@ -165,9 +178,11 @@ $('test').onclick = async () => {
     const { secs, sample } = await probe(p, m);
     if (my !== run) return; // another provider was picked meanwhile: leave its choice alone
     await useModel(p, m);
-    msg(`✓ ${m} đạt (${secs.toFixed(1)}s) và đã được chọn.\nDịch thử: “${sample}”`, 'ok');
+    msg(`✓ Đã chọn ${m} (${secs.toFixed(1)}s). Dịch thử: “${sample}”\n${NEXT}`);
   } catch (e) { if (my === run) msg(`✗ ${m} không dùng được: ${e.message.split('\n')[0]}`, 'err'); }
 };
+// a typed name is not in use until it has passed: say so, or the popup still asks for a model
+$('model').addEventListener('input', () => { const m = $('model').value.trim(); if (m && m !== st.models[prov()]) msg(`Bấm “Kiểm tra” để dùng ${m}.`); });
 $('model').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('test').click(); });
 
 // ---------- polish model (text-only rewrite) ----------
@@ -190,12 +205,29 @@ $('test-polish').onclick = async () => {
 };
 
 // ---------- switches ----------
-for (const id of ['polish', 'recover', 'sfx', 'textOnly', 'skipVi', 'stream', 'fastRead']) $(id).onchange = () => store({ [id]: $(id).checked });
+for (const id of ['polish', 'recover', 'sfx', 'textOnly', 'skipVi', 'stream', 'fastRead', 'dock']) $(id).onchange = () => store({ [id]: $(id).checked });
 $('ahead').onchange = () => {
   const n = Math.max(0, Math.min(10, Math.round(+$('ahead').value || 0)));
   $('ahead').value = n;
   store({ ahead: n });
 };
+// ---------- colour ----------
+const showAccent = (v) => {
+  document.documentElement.style.setProperty('--pick', v);
+  for (const r of document.querySelectorAll('input[name=accent]')) r.checked = r.value === v;
+  $('accent-own').value = v;
+  $('accent-own').classList.toggle('on', !document.querySelector('input[name=accent]:checked'));
+};
+for (const r of document.querySelectorAll('input[name=accent]')) r.onchange = () => { showAccent(r.value); saveAccent('', r.value); };
+$('accent-own').oninput = () => { showAccent($('accent-own').value); saveAccent('', $('accent-own').value); };
+const saveAccent = debounce((_, accent) => store({ accent }), 150); // dragging in the picker fires at every step
+// ---------- the button on the page: size and how faint it is, shown here on a sample ----------
+const showDock = () => {
+  $('dock-look').hidden = !$('dock').checked;
+  $('dock-sample').style.cssText = `width:${$('dockSize').value}px;opacity:${$('dockFaint').value / 100}`;
+};
+$('dock').addEventListener('change', showDock);
+for (const id of ['dockSize', 'dockFaint']) { $(id).oninput = showDock; $(id).onchange = () => store({ [id]: +$(id).value }); }
 $('mangaFont').onchange = () => store({ font: $('mangaFont').checked ? 'manga' : 'system' });
 
 function renderSites() {
@@ -213,7 +245,7 @@ function renderSites() {
 async function loadMemSite() {
   const site = $('mem-site').value;
   const off = !site;
-  for (const id of ['mem-glossary', 'mem-names', 'mem-notes', 'mem-chars', 'mem-reset']) $(id).disabled = off;
+  $('mem-site').disabled = $('mem-fields').hidden = off;
   if (off) return;
   const { mem } = await send({ type: 'mem', site });
   $('mem-glossary').value = mem.glossary || '';
@@ -234,7 +266,7 @@ function renderExamples(site, list) {
     };
     c.append(x);
     return c;
-  }) : [Object.assign(document.createElement('span'), { className: 'muted', textContent: 'Chưa có. Bấm đúp vào một bản dịch trên trang truyện để sửa.' })]));
+  }) : [Object.assign(document.createElement('span'), { className: 'muted', textContent: 'Chưa có câu nào. Trên trang truyện, bấm đúp vào câu dịch để sửa.' })]));
 }
 // Only the fields you edited are sent: the others may be stale (the view doesn't refresh while you type), and
 // sending them overwrote what the AI had just learnt on a page translating meanwhile.
@@ -255,7 +287,7 @@ for (const k of Object.keys(fields)) $('mem-' + k).addEventListener('input', () 
 $('mem-site').onchange = () => { edited.clear(); loadMemSite(); }; // the series you left saves its own pending edit
 $('mem-reset').onclick = async () => {
   const site = $('mem-site').value;
-  if (!site || !confirm(`Xoá toàn bộ xưng hô và tên riêng AI đã học cho “${$('mem-site').selectedOptions[0]?.textContent || site}”?`)) return;
+  if (!site || !confirm(`Xoá xưng hô, tên riêng, nhân vật, ghi chú và câu đã sửa của “${$('mem-site').selectedOptions[0]?.textContent || site}”?`)) return;
   saveMem(site, {}); // takes the place of an edit still waiting to be saved: it would come back after the reset
   await send({ type: 'mem-reset', site });
   await loadMemSite(); flashSaved();
@@ -267,7 +299,7 @@ $('reload').onclick = () => chrome.runtime.reload();
 (async () => {
   const hello = await chrome.runtime.sendMessage({ type: 'hello' }).catch(() => null);
   if (hello?.api !== API) { $('stale').hidden = false; return; }
-  st = await chrome.storage.local.get(['provider', 'keys', 'models', 'bases', 'polishModels', 'polish', 'sfx', 'textOnly', 'recover', 'skipVi', 'stream', 'fastRead', 'autoSites', 'font', 'ahead']);
+  st = await chrome.storage.local.get(['provider', 'keys', 'models', 'bases', 'polishModels', 'polish', 'sfx', 'textOnly', 'recover', 'skipVi', 'stream', 'fastRead', 'autoSites', 'font', 'ahead', 'accent', 'dock', 'dockSize', 'dockFaint']);
   st.keys ||= {}; st.models ||= {}; st.bases ||= {};
   ({ bases: defaults } = await send({ type: 'defaults' }).catch(() => ({ bases: {} })));
   const radio = document.querySelector(`input[name=provider][value="${st.provider || 'gemini'}"]`);
@@ -277,33 +309,36 @@ $('reload').onclick = () => chrome.runtime.reload();
   $('recover').checked = st.recover ?? true;
   $('sfx').checked = st.sfx ?? true;
   $('textOnly').checked = st.textOnly ?? true;
-  for (const id of ['skipVi', 'stream', 'fastRead']) $(id).checked = st[id] ?? true;
+  for (const id of ['skipVi', 'stream', 'fastRead', 'dock']) $(id).checked = st[id] ?? true;
   $('ahead').value = st.ahead ?? 2;
   $('mangaFont').checked = (st.font || 'manga') !== 'system';
+  showAccent(st.accent || getComputedStyle(document.documentElement).getPropertyValue('--pick').trim());
+  $('dockSize').value = st.dockSize || 44;
+  $('dockFaint').value = st.dockFaint || 80;
+  showDock();
   renderSites();
-  const { sites } = await send({ type: 'mem-list' }).catch(() => ({ sites: [] }));
-  const want = new URLSearchParams(location.search).get('site');
-  const all = sites.slice();
-  if (want && !all.some((s) => s.key === want)) all.unshift({ key: want, label: '' });
-  // "Kaoru Hana wa Rin to Saku · mangadex.org"; memories from early builds were per site: "mangadex.org (cả site)"
-  const name = ({ key, label }) => (key.includes('/') ? `${label || key.split('/').pop()} · ${key.split('/')[0]}` : `${key} (cả site)`);
-  all.sort((a, z) => name(a).localeCompare(name(z)));
-  $('mem-site').replaceChildren(...(all.length ? all.map((s) => new Option(name(s), s.key)) : [new Option('Chưa có bộ nào - dịch vài trang trước', '')]));
-  if (want) $('mem-site').value = want;
+  const q = new URLSearchParams(location.search), want = q.get('site');
+  // "Kaoru Hana wa Rin to Saku (mangadex.org)"; memories from early builds were per site: "mangadex.org (cả site)"
+  const name = ({ key, label }) => (key.includes('/') ? `${label || key.split('/').pop()} (${key.split('/')[0]})` : `${key} (cả site)`);
+  const fillSites = async (keep) => {
+    const { sites } = await send({ type: 'mem-list' }).catch(() => ({ sites: [] }));
+    if (want && !sites.some((s) => s.key === want)) sites.push({ key: want, label: q.get('label') }); // opened from the popup, nothing learnt yet
+    sites.sort((a, z) => name(a).localeCompare(name(z)));
+    $('mem-site').replaceChildren(...(sites.length ? sites.map((s) => new Option(name(s), s.key)) : [new Option('Chưa có bộ nào. Dịch vài trang truyện trước đã.', '')]));
+    if (keep) $('mem-site').value = keep;
+  };
+  await fillSites(want);
   loadMemSite();
   // The page translating in another tab keeps teaching the AI: show it live (this page used to show what was
   // stored when it was opened, so new pairs and fixed names never appeared). Not while you are typing.
   const typing = () => ['mem-glossary', 'mem-names', 'mem-notes', 'mem-chars'].includes(document.activeElement?.id);
   const refresh = debounce(async () => {
     const keep = $('mem-site').value;
-    const { sites: now } = await send({ type: 'mem-list' }).catch(() => ({ sites: [] }));
-    now.sort((a, z) => name(a).localeCompare(name(z)));
-    $('mem-site').replaceChildren(...now.map((s) => new Option(name(s), s.key)));
-    $('mem-site').value = keep;
+    await fillSites(keep);
     if (!typing()) loadMemSite();
   }, 800);
   chrome.storage.onChanged.addListener((ch, area) => { if (area === 'local' && Object.keys(ch).some((k) => k.startsWith('mem:'))) refresh(); });
 })();
 
 // version from the manifest (one source of truth, bumped per release)
-try { const m = chrome.runtime.getManifest(); document.getElementById('ver').textContent = 'v' + (m.version_name || m.version); /* -beta until released */ } catch { /* outside the extension */ }
+try { const m = chrome.runtime.getManifest(); document.getElementById('ver').textContent = 'v' + (m.version_name || m.version); /* -beta while a version waits for its test */ } catch { /* outside the extension */ }

@@ -1,14 +1,18 @@
 # Changelog
 
-Mọi thay đổi đáng chú ý của Manga Dịch. Định dạng theo [Keep a Changelog](https://keepachangelog.com/vi/1.1.0/), đánh số theo [Semantic Versioning](https://semver.org/lang/vi/).
+Mọi thay đổi đáng chú ý của Dịch Manga (trước đây là Manga Dịch). Định dạng theo [Keep a Changelog](https://keepachangelog.com/vi/1.1.0/), đánh số theo [Semantic Versioning](https://semver.org/lang/vi/).
 
 **Quy ước phát hành:** thay đổi mới được gom vào mục "Chưa phát hành". Chỉ khi chủ dự án đã test và đồng ý thì mới chốt số phiên bản và đẩy lên. Trong lúc chờ, popup và trang cài đặt hiện số phiên bản kèm `-beta`.
 
-Đánh số lại từ đầu: bản hiện tại là 0.0.1-beta; các số phiên bản cũ (0.5 … 0.8) đã bỏ.
+Đánh số lại từ đầu: bản đầu tiên là 0.0.1; các số phiên bản cũ (0.5 … 0.8) đã bỏ.
 
-## [Chưa phát hành] - 0.0.1-beta
+## [0.0.1] - 2026-12-30
 
 ### Thêm
+- **Tên mới (Dịch Manga) và logo mới.** Thư mục `manga-dich` giữ nguyên tên để key và trí nhớ đã lưu không mất.
+- **Nút ngay trên trang truyện:** mở bảng điều khiển tại chỗ, khỏi lên thanh công cụ. Có số trang đang dịch và dấu báo trang lỗi; kéo tới chỗ nào cũng được; chỉnh kích cỡ, độ rõ hoặc tắt trong Cài đặt → Giao diện. Chỉ hiện ở trang chapter hoặc tab đang dịch.
+- **Chọn màu giao diện:** 6 màu có sẵn hoặc tự chọn; màu nào cũng được chỉnh đậm nhạt để chữ dễ đọc.
+- **Dùng bằng bàn phím trên trang:** Tab tới câu dịch, Enter xem bản gốc, F2 sửa.
 - **Xoá chữ gốc thay vì phủ khối trắng:** bong bóng được xoá theo đúng hình của nó (giữ viền và tranh), chữ thường được xoá từng nét; bản dịch vẽ bằng font truyện tranh Mali (đủ dấu tiếng Việt), xếp dòng theo dáng bong bóng.
 - **Chữ nghiêng theo chữ gốc:** thư tay, biển hiệu viết chéo thì bản dịch cũng nghiêng đúng góc (đo từ điểm ảnh, không tốn token).
 - **Nút "+" ở chỗ còn chữ chưa dịch:** bấm để dịch riêng chỗ đó; chỉ hiện ở chỗ điểm ảnh xác nhận là chữ.
@@ -16,7 +20,7 @@ Mọi thay đổi đáng chú ý của Manga Dịch. Định dạng theo [Keep a
 - **Kéo để chỉnh vị trí bản dịch:** kéo một ô để di chuyển, Shift+kéo để đổi cỡ. Vị trí được nhớ cho trang đó (F5 vẫn giữ). Extension so chỗ bạn đặt với chỗ AI đặt ban đầu; khi một model liên tục đặt lệch cùng một hướng (từ 4 lần sửa, ít nhất 0,8% trang), các trang sau tự dời ô của model đó theo độ lệch ấy trước khi khớp vào chữ.
 - **Đánh số khối chữ trên ảnh gửi cho AI** (học từ các bộ dịch manga mã nguồn mở: máy tự tìm chữ, AI chỉ đọc và dịch). Chữ extension tìm được bằng điểm ảnh được đóng khung đỏ đánh số trên bản ảnh gửi đi; AI ghi số khung cho từng câu và câu đó được đặt đúng vào khung, không phụ thuộc toạ độ AI đoán. Chữ không có khung (chữ trắng nền đen, SFX…) vẫn dùng toạ độ của AI như cũ. Thử với GPT: trang từng bị đảo x/y hàng loạt giờ đặt đúng mọi câu; "I WONDER WHO…" về đúng chỗ thay vì bị gán sang chữ "THROB".
 - **Cài đặt số trang dịch trước** (0–10).
-- **Chữ hiện nhanh hơn** (mỗi mục có công tắc riêng trong Cài đặt → Cách dịch, mặc định bật):
+- **Chữ hiện nhanh hơn** (mỗi mục có công tắc riêng trong Cài đặt → Khi đọc truyện, mặc định bật):
   - Bong bóng hiện dần ngay khi model viết xong từng câu (đọc câu trả lời theo luồng - streaming - với OpenAI/OpenRouter/Groq/Tùy chỉnh, Gemini, Anthropic), thay vì chờ cả trang. Đo trên Gemini flash-lite: câu đầu sau 1,7 giây, cả trang 3,6 giây. Server nào không hỗ trợ thì tự dùng cách cũ.
   - Lượt đọc ảnh yêu cầu model suy nghĩ ít (Gemini 3 flash: minimal, Gemini 2.5: tắt, GPT/o-series và gpt-oss: low, qwen trên Groq: none); bước trau chuốt giữ mặc định. Model hoặc cổng nào không nhận tuỳ chọn này thì tự gọi lại như cũ. Chưa đo được với GPT (cổng hết credit lúc kiểm tra); với Gemini flash-lite chưa thấy nhanh hơn rõ.
   - Khi tắt trau chuốt, lượt đọc ảnh không còn trả trường "ai nói với ai" (ít token hơn).
@@ -25,6 +29,12 @@ Mọi thay đổi đáng chú ý của Manga Dịch. Định dạng theo [Keep a
 - Hiện số phiên bản trong popup và trang cài đặt.
 
 ### Thay đổi
+- **Thiết kế lại giao diện:**
+  - Bảng điều khiển cho biết tab đang ra sao: đang dịch mấy trang, xong mấy trang, trang nào lỗi, đã dừng hay chưa. Nút chính đổi theo tình trạng đó.
+  - Trang cài đặt chia thành 5 mục riêng, mỗi lần hiện một mục. Phần ít dùng (địa chỉ API, model trau chuốt riêng, tiết kiệm lượt gọi) được gấp lại.
+  - "Sửa xưng hô" luôn có trong bảng điều khiển, kể cả khi AI chưa học được gì.
+  - Công tắc trau chuốt chuyển từ popup sang trang cài đặt.
+  - Bấm vào câu dịch thì bản dịch ẩn hẳn (trước còn mờ mờ). Khi sửa câu có nhắc phím lưu và bỏ.
 - Chỉ dịch trang bên trong chapter; trang chủ, trang giới thiệu bộ truyện, tìm kiếm không bao giờ gửi cho AI.
 - **Bấm dịch thủ công chỉ áp dụng cho bộ truyện đang mở:** sang bộ khác, ra trang chủ hay trang giới thiệu thì dừng và nhắc bấm lại; chapter tiếp theo của cùng bộ vẫn dịch. Site bật tự dịch không đổi.
 - Nhanh hơn: dịch bù chạy song song với bước trau chuốt; lượt trau chuốt thứ hai chỉ ở các trang đầu của bộ.
@@ -33,6 +43,30 @@ Mọi thay đổi đáng chú ý của Manga Dịch. Định dạng theo [Keep a
 - Groq dùng chế độ JSON object (chế độ nghiêm ngặt làm hỏng câu trả lời của qwen3.8 2/5 lần); model chỉ đọc chữ (gpt-oss) dùng được làm model trau chuốt.
 
 ### Sửa lỗi
+
+**Chữ đặt trên tranh (12/2026)**
+- Chữ đen viền trắng nằm thẳng trên tranh hoặc trong bong bóng trong suốt không còn bị phủ mảng trắng: chỉ nét chữ được gỡ, tranh và chấm tram được vá lại, bản dịch có viền trắng như bản gốc.
+- Câu trong ô thoại bị AI khoanh khung trải qua nhiều khung tranh không còn hiện lệch và che tranh: chữ về đúng ô.
+- Ô trắng không còn bị đặt mảng đen khi AI chỉ lệch ra viền đen.
+- Trang ít chữ không còn bị báo "không có chữ" rồi bỏ qua. Khi AI trả rỗng dù trang có chữ, extension hỏi lại kèm chỗ có chữ, không lưu kết quả rỗng, và hiện nút **Đọc lại**.
+- Xoá chữ không lem ra ngoài nữa: nét vẽ, viền bong bóng, nốt nhạc nằm cạnh chữ được giữ nguyên. Mặt, tóc, bàn tay ít bị nhận nhầm là chữ hơn hẳn.
+
+**Khi làm lại giao diện (12/2026)**
+- Nút **Thử lại** trên trang lỗi không làm gì nếu trước đó đã bấm Dừng.
+- Huỷ khi bản nháp đã hiện thì mất luôn nút dịch lại; giờ có **Dịch lại**, và câu bạn đã sửa trên bản nháp được giữ.
+- Tắt "Bỏ qua trang không có chữ" mà trang đầu tiên vẫn bị bỏ qua, vì extension chạy trước khi đọc xong cài đặt.
+- Mở cài đặt cho bộ truyện chưa có trí nhớ rồi để trang khác dịch tiếp thì ô đang chọn bị mất.
+- Chữ trên nút khó đọc (tương phản 2,9:1); giờ mọi màu đều từ 4,5:1 trở lên.
+
+**Thử trên truyện khác (12/2026)** - Black Jack ni Yoroshiku, Ubunchu!, Pepper&Carrot (Anh, Nhật, Trung), truyện Mỹ 1941, và 17 kiểu bong bóng tự vẽ
+- Đoạn chữ thường hoặc cách chữ rộng không còn bị cắt thành 2-3 khung, mỗi khung dịch một mẩu câu (lỗi của bản tách cột trước đó).
+- Chữ giãn dòng rộng là một câu, không còn mỗi dòng một khung.
+- Trang scan ngả vàng: trước đây không tìm ra chữ nào.
+- Hai bong bóng dính nhau, xếp chéo hoặc nối bằng đuôi được tách đúng. Mẩu viền, đuôi bong bóng, viền nét đứt không còn bị tính là chữ.
+- Bong bóng chạm viền hoặc chạm tranh không còn bị phủ mảng trắng vuông. Chữ đậm trên giấy màu kem không còn bị phủ khối đen.
+- Bản dịch nằm giữa chỗ chữ gốc, không lệch theo đuôi bong bóng.
+- Trình đọc co ảnh trong khung (`object-fit`) đặt đúng chỗ; trang xếp chồng chỉ hiện chữ của trang đang thấy.
+- Trang đã lướt qua mà gọi AI lỗi thì không gọi lại tốn tiền. Nút kiểm tra model từ chối model đọc được chữ nhưng không trả tiếng Việt.
 
 **Dịch kịp người đọc (12/2026)**
 - Trang hiện bản nháp là nhường chỗ ngay cho trang sau; trước đây giữ chỗ tới khi trau chuốt xong nên các trang sau phải đợi.

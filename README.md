@@ -1,12 +1,14 @@
 <div align="center">
 
-# Manga Dịch
+<img src="manga-dich/icon.png" alt="" width="88">
+
+# Dịch Manga
 
 **Đọc manga bằng tiếng Việt: bản dịch hiện ngay trên bong bóng thoại, từ bản gốc tiếng Nhật hay bản scan tiếng Anh, Tây Ban Nha, Indonesia…**
 
 [![Manifest V3](https://img.shields.io/badge/Chrome%20Extension-Manifest%20V3-4285F4?logo=googlechrome&logoColor=white)](manga-dich/manifest.json) [![Brave · Chrome · Edge](https://img.shields.io/badge/Brave%20%C2%B7%20Chrome%20%C2%B7%20Edge-supported-FB542B?logo=brave&logoColor=white)](#cai-dat) [![AI](https://img.shields.io/badge/AI-Gemini%20%C2%B7%20Claude%20%C2%B7%20GPT%20%C2%B7%20OpenRouter%20%C2%B7%20Groq-8E75B2)](#model) [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 
-<img src="docs/demo.png" alt="Trước và sau khi bật Manga Dịch" width="820">
+<img src="docs/demo.png" alt="Trước và sau khi bật Dịch Manga" width="820">
 
 [Tính năng](#tinh-nang) · [Cài đặt](#cai-dat) · [Sử dụng](#su-dung) · [Model](#model) · [Cách hoạt động](#cach-hoat-dong) · [Hỏi đáp](#faq) · [Phát triển](#phat-trien)
 
@@ -79,6 +81,8 @@
 - **Chỉ tốn token cho trang truyện:** chỉ dịch các trang bên trong chapter (`/chapter/…`, `/read/…`, `…-chapter-12`…). Trang chủ, trang bộ truyện (danh sách chapter), trang tìm kiếm, banner và ảnh bìa không bao giờ được gửi cho AI.
 - **Dịch trước bao nhiêu trang tuỳ bạn** (cài đặt, mặc định 2): đọc tới đâu đã có bản dịch tới đó; đặt 0 để chỉ dịch trang đang hiện trên màn hình (ít tốn lượt gọi nhất).
 - **Không mất tiền oan khi lỗi giữa chừng:** lượt đọc ảnh (đắt nhất) được lưu ngay khi xong. F5, cập nhật extension hay cổng API lỗi lúc đang trau chuốt thì lần sau chỉ chạy lại lượt trau chuốt chỉ có chữ, không gửi lại ảnh; nếu trau chuốt hỏng hẳn, trang vẫn hiện bản dịch nháp thay vì báo lỗi.
+- **Nút ngay trên trang truyện:** ở mép phải mỗi chapter có nút Dịch Manga. Bấm vào là mở bảng điều khiển tại chỗ, khỏi lên thanh công cụ; nút cũng báo đang dịch mấy trang và có trang nào lỗi. Kéo tới chỗ nào cũng được; chỉnh kích cỡ, độ rõ hoặc tắt hẳn trong Cài đặt → Giao diện. Trước khi bạn bấm, extension không đọc hay gửi gì.
+- **Đổi màu giao diện:** 6 màu có sẵn hoặc tự chọn. Độ đậm nhạt được tự chỉnh để chữ luôn dễ đọc, ở cả nền sáng lẫn tối.
 - **Phím tắt** <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd> để dịch tab đang mở.
 - **Huỷ bất cứ lúc nào:**
   - mỗi trang đang dịch có nút **Huỷ** ngay trên trang
@@ -109,19 +113,21 @@
 
 ## Sử dụng
 
-<img src="docs/popup.png" alt="Popup Manga Dịch: nút Dịch trang này, model đang dùng, công tắc tự dịch theo site, trau chuốt, SFX và trí nhớ AI của bộ truyện" width="340" align="right">
+<img src="docs/popup.png" alt="Bảng điều khiển Dịch Manga: tình trạng của tab, nút Dịch trang này, công tắc tự dịch theo site và từ tượng thanh, xưng hô đã nhớ, model đang dùng" width="340" align="right">
 
-1. **Kết nối AI (một lần):** bấm icon **Manga Dịch** → **Mở cài đặt** (hoặc nút ⚙). Trang cài đặt mở trong tab mới:
-   - chọn nhà cung cấp, dán **API key** (và **Base URL** nếu dùng cổng trung gian)
+1. **Kết nối AI (một lần):** bấm icon **Dịch Manga** → **Kết nối AI**. Trang cài đặt mở trong tab mới:
+   - chọn nhà cung cấp, dán **API key** (và **Địa chỉ API** nếu dùng cổng trung gian)
    - bấm **Tìm model tốt nhất**
 
-   Mọi ô được lưu ngay khi gõ.
-2. **Đọc truyện:** mở chapter rồi bấm **Dịch trang này**, hoặc nhấn <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd>.
-3. **Khỏi bấm lần sau:** bật **Tự dịch trên ‹site›** trong popup.
+   Mọi ô được lưu ngay khi gõ. Tên model tự gõ chỉ được dùng sau khi bấm **Kiểm tra**.
+2. **Đọc truyện:** mở chapter, bấm nút **Dịch Manga** ở mép phải trang (hoặc icon trên thanh công cụ) → **Dịch trang này**, hoặc nhấn <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd>.
+3. **Khỏi bấm lần sau:** bật **Tự dịch trên ‹site›** trong bảng đó.
 
 Trong lúc chờ, góc trang hiện `Đang dịch… 5s` cùng nút **Huỷ**. Bản nháp hiện trước, bản trau chuốt thay vào sau. Trang lỗi có nút **Thử lại**, trang đã huỷ có nút **Dịch lại**.
 
-Muốn dừng cả tab: mở popup → **Dừng dịch tab này**. Các trang đã dịch vẫn giữ nguyên. Bấm **Dịch trang này** hoặc phím tắt để chạy tiếp.
+Muốn dừng cả tab: mở bảng điều khiển → **Dừng dịch tab này**. Các trang đã dịch vẫn giữ nguyên. Bấm **Dịch tiếp** hoặc phím tắt để chạy tiếp.
+
+Trên câu dịch: **bấm** để xem bản gốc, **bấm đúp** để sửa, **kéo** để di chuyển. Bằng bàn phím: <kbd>Tab</kbd> tới câu, <kbd>Enter</kbd> xem bản gốc, <kbd>F2</kbd> sửa.
 
 Trang đang gọi API dở thì vẫn chạy nốt ở nền. Kết quả được lưu vào bộ nhớ đệm, nên **Dịch lại** sau đó không tốn thêm token.
 
@@ -129,9 +135,9 @@ Trang đang gọi API dở thì vẫn chạy nốt ở nền. Kết quả đư�
 
 | Công tắc | Tác dụng |
 |---|---|
-| Trau chuốt văn phong & xưng hô | Thêm 1 lượt gọi chỉ có chữ: câu tự nhiên, xưng hô đúng quan hệ và nhất quán. **Nên bật.** |
+| Trau chuốt văn phong và xưng hô | Thêm 1 lượt gọi chỉ có chữ: câu tự nhiên, xưng hô đúng quan hệ và nhất quán. **Nên bật.** |
 | Dịch bù chữ bị sót | Dò và dịch lại bong bóng model bỏ sót. |
-| Dịch cả SFX | Tắt để chỉ giữ lời thoại; đổi ngay trên trang, không gọi lại. |
+| Dịch cả từ tượng thanh | Tắt để chỉ giữ lời thoại; đổi ngay trên trang, không gọi lại. |
 | Bỏ qua trang không có chữ | Không tốn lượt gọi cho trang bìa/minh họa; có nút "Vẫn dịch". |
 
 <a id="model"></a>
@@ -182,7 +188,7 @@ Mỗi request chỉ gửi **ảnh trang truyện**, lời dặn và lời thoạ
 
 | Chế độ | Request/trang | Token/trang (khoảng, Gemini flash-lite) |
 |---|---|---|
-| Tắt trau chuốt | 1 | 2.000 |
+| Tắt trau chuốt | 1 (+1 lượt chỉ gửi chữ để cập nhật trí nhớ AI) | 2.000 cho lượt đọc ảnh |
 | Bật trau chuốt *(mặc định)* | 2 (3 ở trang có cặp nhân vật mới) | 4.000 |
 | Dịch bù | +1 cho mỗi vùng sót (ảnh cắt nhỏ, không trau chuốt) | +~600 mỗi vùng |
 
@@ -233,7 +239,7 @@ flowchart LR
 <details>
 <summary><b>Xưng hô vẫn sai (vd anh/em bị đảo)</b></summary>
 
-Bật **Trau chuốt văn phong & xưng hô**. Nếu AI đã ghi sai quan hệ vào trí nhớ, mở **Cài đặt → Trí nhớ AI** và sửa dòng đó, ví dụ `Ken ↔ Mio (anh trai ↔ em gái): Ken xưng anh gọi Mio là em; Mio xưng em gọi Ken là anh hai`. Trang sau sẽ theo ngay. Trang đã dịch nằm trong bộ nhớ đệm giữ bản cũ.
+Bật **Trau chuốt văn phong và xưng hô**. Nếu AI đã ghi sai quan hệ vào trí nhớ, mở **Cài đặt → Xưng hô và tên** và sửa dòng đó, ví dụ `Ken ↔ Mio (anh trai ↔ em gái): Ken xưng anh gọi Mio là em; Mio xưng em gọi Ken là anh hai`. Trang sau sẽ theo ngay. Trang đã dịch nằm trong bộ nhớ đệm giữ bản cũ.
 </details>
 
 <details>
@@ -270,9 +276,11 @@ manga-dich/                   thư mục extension (Load unpacked thư mục nà
 ├── fit.js                    Khớp ô theo điểm ảnh: sửa đảo trục, neo vào chữ, nới lòng bong bóng; textBlocks()
 ├── text.js                   Dò trang không có chữ
 ├── series.js                 Nhận ra bộ truyện đang đọc (khoá trí nhớ AI)
-├── popup.html / popup.js     Popup gọn: Dịch trang này, tự dịch theo site, công tắc nhanh
-├── options.html / options.js Trang cài đặt (mở trong tab, tự lưu): kết nối AI, model, cách dịch, trí nhớ AI
-└── ui.css                    Giao diện chung (sáng/tối theo trình duyệt)
+├── dock.js                   Nút trên trang truyện, mở popup.html ngay tại trang
+├── popup.html / popup.js     Bảng điều khiển: tình trạng của tab, dịch / dừng, tự dịch theo site
+├── options.html / options.js Trang cài đặt (mở trong tab, tự lưu): kết nối AI, model, khi đọc truyện, xưng hô, giao diện
+├── ui.css                    Giao diện chung (sáng/tối theo trình duyệt, mọi màu tính từ một màu chọn)
+└── icon.png / logo.svg       Logo
 tests/
 ├── unit/                     Test chạy offline, không gọi mạng (npm test)
 │   ├── providers.test.js     API/nhà cung cấp, danh sách model
@@ -282,6 +290,7 @@ tests/
 │   ├── fault-tolerance.test.js  Chịu lỗi cổng/model: hết lượt, think-tag, JSON bị cắt, ô chồng, toạ độ pixel
 │   ├── audit.test.js         Lỗi từ đợt rà soát 12/2026: trí nhớ, hàng đợi, huỷ, sửa/kéo câu, địa chỉ chương
 │   ├── cover.test.js         lớp phủ đúng màu giấy, xoá chữ dính viền, mỗi bong bóng một khối chữ
+│   ├── ui.test.js            Bảng điều khiển nói đúng tình trạng, nút trên trang, menu cài đặt
 │   ├── text.test.js          Ngắt dòng + dò trang không chữ
 │   └── perf.test.js          Bản nháp tới trước bản chốt
 ├── live/                     Test gọi API thật (cần key trong .env, tốn phí)
@@ -355,4 +364,4 @@ Copyright © 2026 SakerLy
 
 Phát hành theo **[GNU General Public License v3.0](LICENSE)**. Bạn được dùng, sửa và phân phối lại, với điều kiện bản sửa đổi khi phát hành cũng phải mở mã nguồn theo GPL-3.0. Phần mềm được cung cấp **không kèm bất kỳ bảo đảm nào**.
 
-<sub>Manga Dịch chỉ là công cụ hỗ trợ đọc. Bản quyền nội dung truyện thuộc về tác giả, nhà xuất bản và nhóm dịch. Hãy ủng hộ bản chính thức khi có thể.</sub>
+<sub>Dịch Manga chỉ là công cụ hỗ trợ đọc. Bản quyền nội dung truyện thuộc về tác giả, nhà xuất bản và nhóm dịch. Hãy ủng hộ bản chính thức khi có thể.</sub>

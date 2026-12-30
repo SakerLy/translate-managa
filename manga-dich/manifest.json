@@ -1,8 +1,7 @@
 {
   "manifest_version": 3,
-  "name": "Manga Dịch",
+  "name": "Dịch Manga",
   "version": "0.0.1",
-  "version_name": "0.0.1-beta",
   "description": "Dịch manga sang tiếng Việt ngay trên bong bóng thoại - từ bản gốc tiếng Nhật hay bản scan tiếng Anh, Tây Ban Nha, Indonesia… Tự học xưng hô và tên riêng cho từng bộ truyện.",
   "permissions": [
     "storage",
@@ -16,9 +15,13 @@
   "background": {
     "service_worker": "background.js"
   },
+  "icons": {
+    "128": "icon.png"
+  },
   "action": {
+    "default_icon": "icon.png",
     "default_popup": "popup.html",
-    "default_title": "Manga Dịch"
+    "default_title": "Dịch Manga"
   },
   "options_ui": {
     "page": "options.html",
@@ -35,7 +38,8 @@
   "web_accessible_resources": [
     {
       "resources": [
-        "fonts/*.ttf"
+        "fonts/*.ttf",
+        "popup.html"
       ],
       "matches": [
         "<all_urls>"

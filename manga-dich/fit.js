@@ -11,15 +11,21 @@ function fitBubbles(px, bubbles, anchor = true) {
   const at = (x, y) => (y * W + x) * 4;
   const TOL = 60; // max RGB distance still counted as "bubble background"
   const CHAR = Math.max(12, 0.08 * Math.min(W, H)); // bigger than this in either direction = not a letter
+  const blocks = textBlocks(px);
   const G = Math.max(4, Math.round(0.012 * Math.min(W, H))); // join distance for letters of the same text
   const P = 2;
   const SPECK = Math.max(5, Math.round((0.0035 * Math.min(W, H)) ** 2)); // fewest pixels a letter stroke has
 
   // most common colour inside a box (text strokes are the minority)
+  // On lettering the detector found, only its paper's side counts: heavy black letters outnumbered a cream paper whose grain
+  // falls into many steps, and the cover came out black.
   const bgOf = (x0, y0, x1, y1) => {
-    const n = new Map();
+    const n = new Map(), [X, Y, w, h] = [x0 / W * 100, y0 / H * 100, (x1 - x0) / W * 100, (y1 - y0) / H * 100];
+    const share = (t) => Math.max(0, Math.min(t.x + t.w, X + w) - Math.max(t.x, X)) * Math.max(0, Math.min(t.y + t.h, Y + h) - Math.max(t.y, Y)) / Math.max(t.w * t.h, w * h);
+    const on = blocks.filter((t) => !t.faded && t.n >= 6 && share(t) > 0.6).sort((a, z) => share(z) - share(a))[0];
     for (let y = y0; y < y1; y += 2) for (let x = x0; x < x1; x += 2) {
       const i = at(x, y), k = ((data[i] >> 4) << 8) | ((data[i + 1] >> 4) << 4) | (data[i + 2] >> 4);
+      if (on && (0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2] > 128) === !!on.white) continue;
       if (!n.has(k)) n.set(k, []);
       n.get(k).push(i);
     }
@@ -102,7 +108,6 @@ function fitBubbles(px, bubbles, anchor = true) {
   // dark lettering on paper). Raw ink blobs were fooled both ways on real pages: falling leaves on a night
   // scene and cover-art strokes counted as "letters" (a scanlation credits page got 15/23 boxes flung to
   // their mirror spots), while white-on-dark labels counted as none.
-  const blocks = textBlocks(px);
   const evidence = (b) => blocks.reduce((n, t) => {
     const x = Math.max(0, Math.min(t.x + t.w, b.x + b.w) - Math.max(t.x, b.x));
     const y = Math.max(0, Math.min(t.y + t.h, b.y + b.h) - Math.max(t.y, b.y));
@@ -403,10 +408,11 @@ function fitBubbles(px, bubbles, anchor = true) {
       const gap = (a, c) => Math.max(0, Math.max(a.x, c.x) - Math.min(a.x + a.w, c.x + c.w)) * W / 100 + Math.max(0, Math.max(a.y, c.y) - Math.min(a.y + a.h, c.y + c.h)) * H / 100;
       const inR = big.concat(blocks.filter((t) => !t.faded && t.n >= 3 && t.n < 6 && half(t)
         && big.some((c) => gap(t, c) < 2 * t.h * H / 100)));
+      // (a line on a numbered frame: the frame is the lettering, whatever else the growth reached)
       // ...and only when no bigger block is cut through: one lobe of a split bubble covers part of the whole
       // bubble's block, and clamping it to the small word inside left the rest of its English (live GPT 66dcdbac/9)
       const cutThrough = blocks.some((t) => !t.faded && t.n >= 6 && share(t) > 0.1 && share(t) < 0.5);
-      if (inR.length && !cutThrough && (!b.kind || b.kind === 'bubble')) {
+      if (inR.length && (!cutThrough || b.marked) && (!b.kind || b.kind === 'bubble')) {
         const pad = Math.max(P + 2, Math.round(0.006 * H));
         const u = [Math.min(...inR.map((t) => t.x)) * W / 100 - pad, Math.min(...inR.map((t) => t.y)) * H / 100 - pad,
           Math.max(...inR.map((t) => t.x + t.w)) * W / 100 + pad, Math.max(...inR.map((t) => t.y + t.h)) * H / 100 + pad];
@@ -427,7 +433,7 @@ function fitBubbles(px, bubbles, anchor = true) {
             grew = true;
           }
         }
-        if ((r[2] - r[0]) * (r[3] - r[1]) > 1.6 * (u[2] - u[0]) * (u[3] - u[1])) {
+        if ((r[2] - r[0]) * (r[3] - r[1]) > (b.marked ? 1.1 : 1.6) * (u[2] - u[0]) * (u[3] - u[1])) {
           const cut = [Math.max(r[0], Math.round(u[0])), Math.max(r[1], Math.round(u[1])), Math.min(r[2], Math.round(u[2])), Math.min(r[3], Math.round(u[3]))];
           const keep = (used || []).filter((bl) => bl.x0 >= cut[0] && bl.x1 < cut[2] && bl.y0 >= cut[1] && bl.y1 < cut[3]);
           if (keep.length) used = keep;
@@ -585,7 +591,7 @@ function anchorToText(px, out) {
     const x0 = Math.min(...hit.map((t) => t.x)), y0 = Math.min(...hit.map((t) => t.y));
     const x1 = Math.max(...hit.map((t) => t.x + t.w)), y1 = Math.max(...hit.map((t) => t.y + t.h));
     const { mixed, ...rest } = b;
-    return { ...rest, x: x0 - 0.6, y: y0 - 0.4, w: x1 - x0 + 1.2, h: y1 - y0 + 0.8, fit: 'block' };
+    return { ...rest, x: x0 - 0.6, y: y0 - 0.4, w: x1 - x0 + 1.2, h: y1 - y0 + 0.8, fit: 'block', ...(rest.core && { core: [x0, y0, x1 - x0, y1 - y0] }) }; // the lettering's extent too: the old one reached into the next panel and the text was centred on it
   });
   // also a dialogue box that fitted art strokes as "letters" (hatching is one-size too) and sits on no text,
   // while lettering right next to it has no translation (live report: "Cô chủ nhà trọ…?" drawn on the
@@ -679,7 +685,7 @@ function anchorToText(px, out) {
 var textBlocksMemo = new WeakMap();
 function textBlocks(px) {
   let r = textBlocksMemo.get(px);
-  if (!r) textBlocksMemo.set(px, (r = textBlocksIn(px, false).concat(textBlocksIn(px, true))));
+  if (!r) textBlocksMemo.set(px, (r = textBlocksIn(px, false).concat(textBlocksIn(px, true).map((t) => ({ ...t, white: true })))));
   return r.slice();
 }
 function textBlocksIn(px, invert) {
@@ -693,6 +699,15 @@ function textBlocksIn(px, invert) {
     lum[y * gw + x] = invert ? 255 - v : v;
   }
   const DARK = 110, LIGHT = 200, FADED = 70;
+  // an old scan on yellowed paper has no white at all, and not one bubble was found: its brightest 2% is the paper
+  // shortcut: one level for the whole page, a single tinted bubble on a page with white stays unseen; judge per sheet if those matter
+  if (!invert) {
+    const hist = new Uint32Array(256);
+    for (const v of lum) hist[v]++;
+    let white = 255;
+    for (let k = hist[255]; k < 0.02 * lum.length; k += hist[--white]);
+    if (white > 150 && white <= LIGHT) for (let p = 0; p < lum.length; p++) lum[p] = Math.min(255, lum[p] * 240 / white);
+  }
   // tallest letter, in cells - from the LONG side: on a 768x1087 page the short side gave 35 cells and the
   // 36-cell letters of a "MA·KA·NYA..." bubble were thrown away as art (tests/live/detect-recall.js)
   const CH = Math.max(6, 0.045 * Math.max(gw, gh));
@@ -724,7 +739,7 @@ function textBlocksIn(px, invert) {
     // filled, and dropping them left its other strokes too far apart to cluster (tests/unit/detect.test.js)
     const thin = ((bh > 4 * bw && bh > 12) || (bw > 5 * bh && bw > 12)) && Math.max(bw, bh) > 0.8 * CH;
     const solid = n / (bw * bh) > 0.9 && Math.min(bw, bh) > 0.4 * CH;
-    letters.push(big || thin || bh < 3 || n < 4 || solid ? null : { x0, y0, x1, y1, id, min });
+    letters.push(big || thin || bh < 3 || n < 4 || solid ? null : { x0, y0, x1, y1, id, min, n });
   }
   // The sheets of paper: light cells joined side to side, an outline separates two. Letters are grouped only within one
   // sheet: by distance alone a bubble's words joined the hair, hatching or next bubble beside it, and the block came out
@@ -746,27 +761,32 @@ function textBlocksIn(px, invert) {
   // KUBAWAKAN.", "YAH..." never detected, 7 of 12 letters rejected - tests/live/detect-recall.js)
   const lit = letters.filter(Boolean).filter((l) => {
     let a = 0, b = 0, soft = 0;
-    const on = new Map();
+    const on = new Map(), rim = new Set();
     for (let y = Math.max(0, l.y0 - 3); y <= Math.min(gh - 1, l.y1 + 3); y++) for (let x = Math.max(0, l.x0 - 3); x <= Math.min(gw - 1, l.x1 + 3); x++) {
       const q = y * gw + x;
       if (label[q] === l.id || lum[q] < DARK) continue;
       // the soft grey edge of a stroke is not paper: on a small scan sized up it was most of a small letter's rim
       if (lum[q] <= LIGHT && ((x > 0 && lum[q - 1] < DARK) || (x < gw - 1 && lum[q + 1] < DARK) || (y > 0 && lum[q - gw] < DARK) || (y < gh - 1 && lum[q + gw] < DARK))) { soft++; continue; }
-      a++; if (lum[q] > LIGHT) { b++; on.set(sheet[q], (on.get(sheet[q]) || 0) + 1); }
+      a++;
+      if (lum[q] <= LIGHT) continue;
+      b++;
+      on.set(sheet[q], (on.get(sheet[q]) || 0) + 1);
+      if (x < l.x0 || x > l.x1 || y < l.y0 || y > l.y1) rim.add(sheet[q]);
     }
-    l.on = [...on].sort((p, q) => q[1] - p[1])[0]?.[0]; // the sheet most of its rim is on (a letter's own hole is smaller)
-    return a && b / a >= 0.6 && b >= 0.5 * (a + soft); // (hatching is all soft edges: hardly any paper between)
+    // the sheet most of its rim is on - never the paper shut in its own hole (a thin "O", outlined lettering)
+    l.on = [...on].filter(([k]) => rim.has(k)).sort((p, q) => q[1] - p[1])[0]?.[0];
+    return l.on && b / a >= 0.6 && b >= 0.5 * (a + soft); // (hatching is all soft edges: hardly any paper between)
   }).slice(0, 4000);
   // cluster letters closer than J cells (one line's letters, a bubble's lines)
   const J = Math.max(3, Math.round(0.012 * Math.max(gw, gh)));
   lit.sort((a, b) => a.x0 - b.x0);
-  const cluster = (joins, list = lit, JX = J) => {
+  const cluster = (joins, list = lit, JX = J, JY = J) => {
     const parent = list.map((_, i) => i);
     const find = (i) => (parent[i] === i ? i : (parent[i] = find(parent[i])));
     list.forEach((A, a) => {
       for (let b = a + 1; b < list.length && list[b].x0 <= A.x1 + JX; b++) {
         const B = list[b];
-        if (B.y0 <= A.y1 + J && A.y0 <= B.y1 + J && joins(A, B)) parent[find(a)] = find(b);
+        if (B.y0 <= A.y1 + JY && A.y0 <= B.y1 + JY && joins(A, B)) parent[find(a)] = find(b);
       }
     });
     const groups = new Map();
@@ -782,17 +802,43 @@ function textBlocksIn(px, invert) {
     const over = (a, b, lo, hi) => (Math.min(a[hi], b[hi]) - Math.max(a[lo], b[lo]) + 1) / (Math.min(a[hi] - a[lo], b[hi] - b[lo]) + 1);
     const ends = (p) => ({ x0: Math.min(...p.map((l) => l.x0)), y0: Math.min(...p.map((l) => l.y0)), x1: Math.max(...p.map((l) => l.x1)), y1: Math.max(...p.map((l) => l.y1)), of: p });
     const lines = cluster((a, b) => Math.min(Math.abs(a.y0 - b.y0), Math.abs(a.y1 - b.y1)) <= 0.2 * lh, g, Math.round(0.6 * lh)).map(ends).sort((a, z) => a.x0 - z.x0);
-    const parts = cluster((a, b) => over(a, b, 'x0', 'x1') >= 0.4, lines, 0).map((p) => p.flatMap((l) => l.of));
-    const cols = parts.filter((p) => { const e = ends(p); return p.length >= 6 && e.y1 - e.y0 > 2.2 * lh; });
-    if (cols.length < 2) return [g];
+    const mid = (l) => l.y0 + l.y1, tilt = lines.filter((l) => l.of.length >= 3).map((l) => { const s = l.of.slice().sort((a, z) => a.x0 - z.x0), a = s[0], z = s[s.length - 1]; return (mid(z) - mid(a)) / 2 / (z.x0 - a.x0 || 1); }).sort((a, z) => a - z);
+    const lean = tilt[tilt.length >> 1] || 0;
+    if (Math.abs(lean) > 0.12) return [g]; // written on a slant: no line is level with the next word of its own
+    const parts = cluster((a, b) => over(a, b, 'x0', 'x1') >= 0.4, lines, 0, Math.max(J, Math.round(2.2 * lh))).map((p) => Object.assign(p.flatMap((l) => l.of), { lines: p }));
+    // (a column one character wide is vertical Japanese, all its columns are one bubble)
+    const cols = parts.filter((p) => { const e = ends(p), hp = p.map((l) => l.y1 - l.y0 + 1).sort((a, z) => a - z); return p.length >= 6 && e.x1 - e.x0 > 1.7 * hp[(hp.length * 0.8) | 0] && e.y1 - e.y0 > 2.2 * lh; });
+    // Wide word spaces that happen to line up are no gap between bubbles ("Our town | is delighted / to welcome | no fewer"):
+    // the lines on both sides stand level. Two bubbles have most lines at heights of their own.
+    // (a lone mark - the dot of an i, the bar of a "!" - is no line)
+    const rows = (p, lean) => (p.lines.some((l) => l.of.length > 1) ? p.lines.filter((l) => l.of.length > 1) : p.lines).map((l) => l.of.map((k) => k.y1 - lean * k.x0).sort((a, z) => a - z)[l.of.length >> 1]).sort((a, z) => a - z).filter((y, k, ys) => !k || y - ys[k - 1] > 0.5 * lh);
+    // (level, or level along the slant of the writing)
+    const same = (p, q) => [0, lean].some((k) => { const [a, b] = [rows(p, k), rows(q, k)].sort((m, n) => m.length - n.length); return a.filter((y) => b.some((z) => Math.abs(y - z) <= 0.35 * lh)).length >= 0.6 * a.length; });
     const gap = (l, m) => Math.hypot(Math.max(0, l.x0 - m.x1, m.x0 - l.x1), Math.max(0, l.y0 - m.y1, m.y0 - l.y1));
-    const out = cols.map((c) => c.slice());
+    const out = [];
+    for (const c of cols) {
+      // (or one ends right above where the other starts: "OR / BAD WAY", the short line touches neither word below it)
+      const e = ends(c), under = (o) => { const f = ends(o), d = Math.max(e.y0 - f.y1, f.y0 - e.y1); return d > 0 && d <= 1.2 * lh; };
+      const cx = (p) => { const f = ends(p); return f.x0 + f.x1; };
+      const between = (o) => cols.some((m) => m !== c && !o.includes(m[0]) && (cx(m) - cx(o)) * (cx(m) - cx(c)) < 0);
+      const k = out.findIndex((o) => (same(o, c) || under(o)) && !between(o));
+      if (k < 0) out.push(c); else out[k] = Object.assign(out[k].concat(c), { lines: out[k].lines.concat(c.lines) });
+    }
+    if (out.length < 2) return [g];
     for (const p of parts) if (!cols.includes(p)) for (const l of p) {
       let best = 0, d = Infinity;
-      cols.forEach((c, i) => { for (const m of c) { const q = gap(l, m); if (q < d) { d = q; best = i; } } });
+      out.forEach((c, i) => { for (const m of c) { const q = gap(l, m); if (q < d) { d = q; best = i; } } });
       out[best].push(l);
     }
     return out;
+  };
+  // A piece of the outline, a tail, a scrap of art among the letters: far taller than they are, or as long and all thin
+  // curve. It stretched the frame past the text and tied two bubbles into one.
+  const drop = (g) => {
+    if (g.length < 12) return [g];
+    const hs = g.map((l) => l.y1 - l.y0 + 1).sort((a, z) => a - z), top = 2.5 * hs[(hs.length * 0.8) | 0];
+    const keep = g.filter((l) => { const w = l.x1 - l.x0 + 1, h = l.y1 - l.y0 + 1; return h <= top && (w <= top || l.n >= 0.2 * w * h); });
+    return keep.length === g.length ? [g] : cluster((a, b) => a.on === b.on, keep);
   };
   // a whole panel of hatching, not text
   const panel = (g) => {
@@ -802,7 +848,7 @@ function textBlocksIn(px, invert) {
   // a few strokes amid others on other scraps of paper are drawing (hatching cuts the paper into slivers); a dozen on one
   // sheet are a bubble's words
   for (const g of cluster(() => true)) if (panel(g) || g.some((l) => l.on !== g[0].on)) for (const l of g) l.busy = true;
-  const out = [];
+  const out = [], marks = []; // marks: the whole group of letters each block was cut from
   // Heights are judged per GLYPH, not per blob: a kanji is several separate strokes (本 当 split into pieces
   // 26, 8, 7, 23, 14, 3 cells tall), so blob heights looked "mixed" and blob medians "small" and whole
   // Japanese lines were dropped (7 of 14 on the synthetic page - tests/live/detect-recall.js). Blobs closer
@@ -839,7 +885,37 @@ function textBlocksIn(px, invert) {
     const h = (l) => l.y1 - l.y0 + 1, by = g.slice().sort((a, z) => h(a) - h(z)), m = by[by.length >> 1];
     return g.length >= 4 && g.filter((l) => Math.abs(h(l) - h(m)) <= 0.2 * h(m) && Math.abs(l.y0 + l.y1 - m.y0 - m.y1) <= 0.3 * h(m)).length >= 0.75 * g.length;
   };
-  for (const g of cluster((a, b) => a.on === b.on).flatMap((q) => (q.length < 12 || panel(q) ? [q] : columns(q)))) {
+  // lettering fills its box; a few marks strung round an empty middle are a dashed outline, hair, folds
+  // (18 new pages: every real text 0.2 and up, a whispering balloon's dashes 0.04)
+  const sparse = (g) => g.reduce((s, l) => s + (l.x1 - l.x0 + 1) * (l.y1 - l.y0 + 1), 0)
+    < 0.13 * (Math.max(...g.map((l) => l.x1)) + 1 - Math.min(...g.map((l) => l.x0))) * (Math.max(...g.map((l) => l.y1)) + 1 - Math.min(...g.map((l) => l.y0)));
+  // Lines set wide apart: each came out a block of its own, translated without the rest of its sentence (and a page ran out
+  // of numbers). Lines of one height, one above the other, with nothing but paper between them all the way across are one
+  // text; between two bubbles run together the outline pinches in.
+  const spaced = (groups) => {
+    const q = groups.map((g) => {
+      const hs = g.map((l) => l.y1 - l.y0 + 1).sort((a, z) => a - z);
+      return { g, on: g[0].on, lh: hs[(hs.length * 0.8) | 0], ok: !panel(g) && !(g.length < 12 && g[0].busy && !row(g)),
+        x0: Math.min(...g.map((l) => l.x0)), y0: Math.min(...g.map((l) => l.y0)), x1: Math.max(...g.map((l) => l.x1)), y1: Math.max(...g.map((l) => l.y1)) };
+    }).filter((a) => a.ok).sort((a, z) => a.y0 - z.y0);
+    const line = (a) => a.y1 - a.y0 < 1.6 * a.lh;
+    const joined = (a, b) => {
+      const lh = Math.max(a.lh, b.lh), gap = b.y0 - a.y1 - 1;
+      if (a.on !== b.on || !(line(a) || line(b)) || Math.min(a.lh, b.lh) < 0.7 * lh || gap < 0 || gap > 2.2 * lh) return false;
+      if (Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0) < 0.5 * Math.min(a.x1 - a.x0, b.x1 - b.x0)) return false;
+      for (let y = a.y1 + 2; y < b.y0 - 1; y++) {
+        const t = (y - a.y1) / (gap + 1);
+        for (let x = Math.round(a.x0 + (b.x0 - a.x0) * t); x <= a.x1 + (b.x1 - a.x1) * t; x++) if (lum[y * gw + x] <= LIGHT) return false;
+      }
+      return true;
+    };
+    const of = q.map((_, i) => i), root = (i) => (of[i] === i ? i : (of[i] = root(of[i])));
+    q.forEach((a, i) => { for (let j = i + 1; j < q.length && q[j].y0 <= a.y1 + 2.2 * CH + 1; j++) if (joined(a, q[j])) of[root(j)] = root(i); });
+    const res = new Map();
+    q.forEach((a, i) => { const r = res.get(root(i)); if (r) r.push(a.g); else res.set(root(i), [a.g]); });
+    return [...res.values()].flatMap((r) => { const g = r.flat(); return r.length > 1 && sparse(g) ? r : [g.sort((a, b) => a.x0 - b.x0)]; });
+  };
+  for (const [g, whole] of spaced(cluster((a, b) => a.on === b.on).flatMap(drop)).flatMap((q) => (q.length < 12 || panel(q) ? [q] : columns(q)).map((c) => [c, q]))) {
     // cheap rejections first
     if (g.length < 3 || (g.length < 12 && g[0].busy && !row(g)) || panel(g)) continue;
     const x0 = Math.min(...g.map((l) => l.x0)), y0 = Math.min(...g.map((l) => l.y0));
@@ -861,9 +937,26 @@ function textBlocksIn(px, invert) {
     // quarter of the letters: thin small lettering through JPEG has grey letters too ("MAKASIH." median 75,
     // marked faded and never recovered), an echo has no dark one at all.
     const ink = g.map((l) => l.min).sort((a, z) => a - z)[(g.length * 0.25) | 0];
-    out.push({ x: x0 / gw * 100, y: y0 / gh * 100, w: bw / gw * 100, h: bh / gh * 100, n: g.length, ...(ink > FADED && { faded: true }) });
+    if (g.length >= 6 && sparse(g)) continue;
+    // Half of the height standing in it belongs to marks of one height, or it is a face, hair, a fist (11 pages: lettering
+    // 0.53 and up, those 0.30-0.48): framed as text, the AI put a line on the face and the face was erased under it.
+    const tallness = g.map((l) => l.y1 - l.y0 + 1), alike = (h) => tallness.reduce((n, v) => n + (Math.abs(v - h) <= 0.25 * h + 1 ? v : 0), 0);
+    if (g.length >= 6 && Math.max(...tallness.map(alike)) < 0.5 * tallness.reduce((n, v) => n + v, 0)) continue;
+    out.push({ x: x0 / gw * 100, y: y0 / gh * 100, w: bw / gw * 100, h: bh / gh * 100, n: g.length, ...(ink > FADED && { faded: true }),
+      letters: g.map((l) => [l.x0 / gw * 100, l.y0 / gh * 100, (l.x1 + 1 - l.x0) / gw * 100, (l.y1 + 1 - l.y0) / gh * 100]) });
+    marks.push(whole);
   }
-  return out;
+  // A ring of marks around another block is no text: the dashes of a whispering balloon's outline, the screentone around a
+  // caption. Framed with it, the real text got a second number and the outline was erased.
+  const ring = (g) => {
+    const ax0 = Math.min(...g.map((l) => l.x0)), ay0 = Math.min(...g.map((l) => l.y0)), ax1 = Math.max(...g.map((l) => l.x1)) + 1, ay1 = Math.max(...g.map((l) => l.y1)) + 1, cx = (ax0 + ax1) / 2, cy = (ay0 + ay1) / 2;
+    return out.some((b) => {
+      const x0 = b.x / 100 * gw, y0 = b.y / 100 * gh, x1 = (b.x + b.w) / 100 * gw, y1 = (b.y + b.h) / 100 * gh;
+      return b.n >= 6 && ax0 < x0 && ay0 < y0 && ax1 > x1 && ay1 > y1 && cx > x0 && cx < x1 && cy > y0 && cy < y1 && g.every((l) => l.x1 < x0 || l.x0 >= x1 || l.y1 < y0 || l.y0 >= y1);
+    });
+  };
+  const rings = new Set(marks.filter(ring));
+  return out.filter((a, i) => !rings.has(marks[i]));
 }
 
 // Two fitted boxes that still overlap (a bubble's box and a neighbouring shout/SFX box, live Sangeki run:
@@ -981,13 +1074,16 @@ function cleanPatchRaw(px, b) {
   const ink = (i) => Math.abs(out[i] - bg[0]) + Math.abs(out[i + 1] - bg[1]) + Math.abs(out[i + 2] - bg[2]) >= 60;
   const bgL0 = 0.299 * bg[0] + 0.587 * bg[1] + 0.114 * bg[2];
   if (b.kind !== 'art' && b.kind !== 'sfx' && bgL0 > 200) {
-    const r = bubbleInterior(out, w, h, inCore, ink, bg);
+    // coloured paper is often close to the colour around it: the stricter look first, or the shape runs out over the art
+    const strict = (i) => Math.abs(out[i] - bg[0]) + Math.abs(out[i + 1] - bg[1]) + Math.abs(out[i + 2] - bg[2]) >= 30;
+    const r = (Math.min(...bg) < 235 && bubbleInterior(out, w, h, inCore, strict, bg)) || bubbleInterior(out, w, h, inCore, ink, bg);
     if (r) return { x: x0 / W * 100, y: y0 / H * 100, w: w / W * 100, h: h / H * 100, pw: w, ph: h, data: out,
       inner: { x: (x0 + r[0]) / W * 100, y: (y0 + r[1]) / H * 100, w: (r[2] - r[0]) / W * 100, h: (r[3] - r[1]) / H * 100 } };
   }
   if (b.wide) return null; // the wide window is only for the bubble's shape
   const BIG = 2.5 * Math.max(12, 0.08 * Math.min(W, H)); // display lettering still counts as letters
   const label = new Int32Array(w * h), keep = [false], high = [0], stack = [];
+  let kx0 = w, ky0 = h, kx1 = 0, ky1 = 0; // around the kept letters
   for (let s0 = 0; s0 < w * h; s0++) {
     if (label[s0] || !ink(s0 * 4)) continue;
     const id = keep.length;
@@ -1012,6 +1108,7 @@ function cleanPatchRaw(px, b) {
     if (!edge && !small && Math.min(bx1 - bx0, by1 - by0) >= BIG / 2.5 && cnt >= 0.15 * (bx1 - bx0 + 1) * (by1 - by0 + 1)) return null;
     // a letter touches the box; the bubble outline in the margin doesn't - it stays
     keep.push(!edge && small && core); high.push(by1 - by0 + 1);
+    if (keep[id]) { kx0 = Math.min(kx0, bx0); ky0 = Math.min(ky0, by0); kx1 = Math.max(kx1, bx1); ky1 = Math.max(ky1, by1); }
   }
   // Letters run together with the bubble's outline or the panel's border are one blob with it and were left standing
   // ("PAMIT", "BERNIAT" at the edge). A stroke with the bubble's own paper close on both sides is lettering; the outline
@@ -1055,7 +1152,9 @@ function cleanPatchRaw(px, b) {
           if (fused[q] && !seen[q]) { seen[q] = 1; run.push(q); }
         }
       }
-      if (run.length < 0.16 * lh * Math.max(bx1 - bx0 + 1, by1 - by0 + 1)) for (const p of run) fused[p] = 0;
+      // a thin straight bar longer than any letter, above, under or beside them all, is a rule of the page (between them: a dash)
+      const bw = bx1 - bx0 + 1, bh = by1 - by0 + 1, rule = (by1 < ky0 || by0 > ky1 || bx1 < kx0 || bx0 > kx1) && Math.max(bw, bh) > 3 * lh && Math.min(bw, bh) < 0.4 * lh && run.length > 0.8 * bw * bh;
+      if (rule || run.length < 0.16 * lh * Math.max(bw, bh)) for (const p of run) fused[p] = 0;
     }
   }
   // mask = kept blobs + 2px halo, then any faint pixel touching the mask (anti-aliasing greys that a 60
@@ -1365,12 +1464,232 @@ function ellipseLines(text, measure, boxW, boxH, lineH) {
   return null;
 }
 
+// Gives back what an erase took besides the lettering: a box bigger than its text also held a note of music, a leaf, a corner
+// of the outline (user request, 12/2026: nothing outside the text may go). Each mark it removed stays removed only close to
+// the letters found by the page's own look; a piece cut off a longer stroke only right beside them.
+//   c: the patch (its pixels made see-through again), letters: [x, y, w, h] in %; too few to judge by = the patch stays as it is
+function spareDrawing(px, c, letters) {
+  if (letters.length < 6) return;
+  const { width: W, height: H, data } = px, { pw: w, ph: h } = c, x0 = Math.round(c.x / 100 * W), y0 = Math.round(c.y / 100 * H);
+  const boxes = letters.map(([x, y, lw, lh]) => [x / 100 * W - x0, y / 100 * H - y0, (x + lw) / 100 * W - x0, (y + lh) / 100 * H - y0]);
+  const lh = boxes.map((b) => b[3] - b[1]).sort((a, z) => a - z)[boxes.length >> 1];
+  const far = (p) => { // distance to the nearest letter
+    const x = p % w, y = (p / w) | 0;
+    let d = Infinity;
+    for (const b of boxes) d = Math.min(d, Math.max(b[0] - x, x - b[2], b[1] - y, y - b[3], 0));
+    return d;
+  };
+  const diff = (p) => { const j = ((y0 + ((p / w) | 0)) * W + x0 + p % w) * 4; return Math.abs(data[j] - c.data[p * 4]) + Math.abs(data[j + 1] - c.data[p * 4 + 1]) + Math.abs(data[j + 2] - c.data[p * 4 + 2]); };
+  const gone = new Uint8Array(w * h); // 1: a mark was here, 2: looked at
+  for (let p = 0; p < w * h; p++) if (c.data[p * 4 + 3] && diff(p) > 90) gone[p] = 1;
+  const paper = [0, 1, 2].map((k) => { for (let p = 0; p < w * h; p++) if (gone[p]) return c.data[p * 4 + k]; return 255; });
+  const ink = (p) => { const j = ((y0 + ((p / w) | 0)) * W + x0 + p % w) * 4; return Math.abs(data[j] - paper[0]) + Math.abs(data[j + 1] - paper[1]) + Math.abs(data[j + 2] - paper[2]) > 90; };
+  const back = [];
+  for (let s0 = 0; s0 < w * h; s0++) {
+    if (gone[s0] !== 1) continue;
+    const mark = [s0];
+    let cut = false, top = h, low = 0;
+    gone[s0] = 2;
+    for (let i = 0; i < mark.length; i++) {
+      const x = mark[i] % w, y = (mark[i] / w) | 0;
+      top = Math.min(top, y); low = Math.max(low, y);
+      for (let ny = y - 1; ny <= y + 1; ny++) for (let nx = x - 1; nx <= x + 1; nx++) {
+        if (nx < 0 || ny < 0 || nx >= w || ny >= h) { cut = true; continue; }
+        const q = ny * w + nx;
+        if (gone[q] === 1) { gone[q] = 2; mark.push(q); } else if (!gone[q] && ink(q)) cut = true;
+      }
+    }
+    // inside a closed bubble a loose mark of letter size is lettering the page's look missed
+    // a mark far taller than the letters is no letter (an open mouth beside marks taken for text)
+    const reach = low - top > 2.2 * lh && !c.inner && mark.reduce((n, p) => n + !far(p), 0) < 0.5 * mark.length ? 0 : cut ? 0.35 * lh : c.inner && low - top < 1.6 * lh ? Infinity : 1.2 * lh;
+    if (reach < Infinity) for (const p of mark) if (far(p) > reach) back.push(p);
+  }
+  // with its soft edge
+  for (const p of back) for (let y = Math.max(0, ((p / w) | 0) - 4); y <= Math.min(h - 1, ((p / w) | 0) + 4); y++) for (let x = Math.max(0, p % w - 4); x <= Math.min(w - 1, p % w + 4); x++) {
+    const q = y * w + x;
+    if (!gone[q] || q === p) c.data[q * 4 + 3] = 0;
+  }
+}
+// Lettering set straight on the drawing, black letters each with a thin white edge (on screentone, hair, in a see-through
+// bubble). The edge was taken for paper: the whole paragraph, or the
+// whole panel, was painted white (live report, 12/2026). Here only the letters and their edge go, and the drawing around
+// them is continued into the gap.
+//   b: { x, y, w, h } in %
+//   returns { patch (as cleanPatch), box: [x, y, w, h] in % of the lettering } or null: not such lettering
+// eslint-disable-next-line no-unused-vars
+// shortcut: white letters edged in black are not handled, the holes of ordinary black letters look the same; add when a page needs it
+function liftOutlined(px, b) {
+  const { width: W, height: H, data } = px, S = Math.min(W, H);
+  const M = Math.round(Math.max(16, 0.05 * S)), at = (v, size) => Math.max(0, Math.min(size, Math.round(v / 100 * size)));
+  const cx0 = at(b.x, W), cy0 = at(b.y, H), cx1 = at(b.x + b.w, W), cy1 = at(b.y + b.h, H);
+  const x0 = Math.max(0, cx0 - M), y0 = Math.max(0, cy0 - M), w = Math.min(W, cx1 + M) - x0, h = Math.min(H, cy1 + M) - y0, N = w * h;
+  if (cx1 - cx0 < 8 || cy1 - cy0 < 8) return null;
+  const L = new Uint8Array(N);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = ((y0 + y) * W + x0 + x) * 4;
+    L[y * w + x] = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+  }
+  const INK = 115, EDGE = 190;
+  // the pixels at distance 1, 2, ... of a set, ring by ring (mark: which set has been there)
+  const mark = new Int32Array(N);
+  let run = 0;
+  const rings = (from, count) => {
+    run++;
+    for (const p of from) mark[p] = run;
+    const all = [];
+    for (let k = 0, front = from; k < count; k++) {
+      const next = [];
+      for (const p of front) {
+        const x = p % w, y = (p / w) | 0;
+        for (const q of [x > 0 ? p - 1 : -1, x < w - 1 ? p + 1 : -1, y > 0 ? p - w : -1, y < h - 1 ? p + w : -1]) if (q >= 0 && mark[q] !== run) { mark[q] = run; next.push(q); }
+        if (k & 1) for (const [dx, dy] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) { // every other step square: close to a round distance
+          const nx = x + dx, ny = y + dy, q = ny * w + nx;
+          if (nx >= 0 && ny >= 0 && nx < w && ny < h && mark[q] !== run) { mark[q] = run; next.push(q); }
+        }
+      }
+      all.push(next); front = next;
+    }
+    return all;
+  };
+  const edged = (ring) => { let n = 0, e = 0; for (const p of ring) { if (L[p] < INK) continue; n++; if (L[p] > EDGE) e++; } return ring.length && n > 0.5 * ring.length ? e / n : 0; };
+  // marks of ink, letter-sized
+  const seen = new Uint8Array(N), marks = [], MAX = 0.09 * S;
+  for (let s0 = 0; s0 < N; s0++) {
+    if (seen[s0] || L[s0] >= INK) continue;
+    const pix = [s0];
+    let bx0 = w, by0 = h, bx1 = 0, by1 = 0;
+    seen[s0] = 1;
+    for (let i = 0; i < pix.length; i++) {
+      const p = pix[i], x = p % w, y = (p / w) | 0;
+      if (x < bx0) bx0 = x; if (x > bx1) bx1 = x; if (y < by0) by0 = y; if (y > by1) by1 = y;
+      for (let ny = Math.max(0, y - 1); ny <= Math.min(h - 1, y + 1); ny++) for (let nx = Math.max(0, x - 1); nx <= Math.min(w - 1, x + 1); nx++) {
+        const q = ny * w + nx;
+        if (!seen[q] && L[q] < INK) { seen[q] = 1; pix.push(q); }
+      }
+    }
+    const mw = bx1 - bx0 + 1, mh = by1 - by0 + 1;
+    if (bx0 === 0 || by0 === 0 || bx1 === w - 1 || by1 === h - 1 || mh > MAX || mw > 5 * MAX || pix.length < 3) continue;
+    const step = Math.max(2, Math.round(0.07 * mh));
+    marks.push({ pix, x0: bx0, y0: by0, x1: bx1, y1: by1, w: mw, h: mh, edge: edged(rings(pix, step)[step - 1]) });
+  }
+  const inBox = (m) => m.x1 + x0 >= cx0 && m.x0 + x0 < cx1 && m.y1 + y0 >= cy0 && m.y0 + y0 < cy1;
+  const letter = (m) => m.edge >= (m.w > 3 * m.h ? 0.95 : 0.8); // a long flat one is letters run together, or a stroke of the drawing
+  const sure = marks.filter((m) => letter(m) && m.h >= 6 && inBox(m));
+  if (sure.length < 3) return null;
+  let lh = 0, votes = 0; // the height most of the marks share: neither specks nor one big stroke of hair
+  for (const m of sure) { const v = sure.reduce((n, q) => n + (Math.abs(q.h - m.h) <= 0.15 * m.h + 1 ? q.h : 0), 0); if (v > votes) { votes = v; lh = m.h; } }
+  const gap = (p, q) => [Math.max(0, p.x0 - q.x1, q.x0 - p.x1), Math.max(0, p.y0 - q.y1, q.y0 - p.y1)];
+  const big = marks.filter((m) => letter(m) && m.h >= 0.6 * lh && m.h <= 2.2 * lh);
+  // paragraphs: letters less than a letter height apart
+  const groups = [], left = new Set(big);
+  for (const m of big) {
+    if (!left.delete(m)) continue;
+    const g = [m];
+    for (let i = 0; i < g.length; i++) for (const q of left) { const [dx, dy] = gap(g[i], q); if (dx <= 0.9 * lh && dy <= 0.9 * lh) { left.delete(q); g.push(q); } }
+    if (g.filter(inBox).length >= 3) groups.push(g);
+  }
+  const most = Math.max(0, ...groups.map((g) => g.length)), text = groups.filter((g) => g.length >= 0.3 * most).flat();
+  // Lettering is one height, and bigger than the dots of a screentone (0.95 and up on real pages; a face or hair 0.83 at most:
+  // its strokes were lifted and the face came out in pieces)
+  if (text.length < 4 || lh < 0.007 * H || text.filter((m) => Math.abs(m.h - lh) <= 0.3 * lh).length < 0.9 * text.length) return null;
+  const letters = new Set(text);
+  // dots, commas, accents, and letters that touch a stroke of the drawing (measured from the letters only: from dot to dot it
+  // ran on over the whole screentone)
+  for (const m of marks) {
+    if (letters.has(m) || m.h > 2.2 * lh || m.edge < 0.5) continue;
+    if (text.some((q) => { const [dx, dy] = gap(m, q); return (dx <= 0.5 * lh && dy <= 0.35 * lh) || (dx <= 1.2 * lh && !dy && m.h < 0.4 * lh); })) letters.add(m); // the second: "..."
+  }
+  const pix = [...letters].flatMap((m) => m.pix);
+  // How wide the edge is: the last ring that is still (nearly) all edge. Behind it the drawing starts; on plain paper it
+  // never does, and that is a bubble, not this.
+  const most2 = Math.max(6, Math.round(0.5 * lh)), out = rings(pix, most2 + 3), share = out.map((r) => r.reduce((n, p) => n + (L[p] > EDGE), 0) / Math.max(1, r.length)); // (ink here is the drawing's)
+  const peak = Math.max(...share.slice(1, 6));
+  let edge = 1;
+  while (edge < most2 && share[edge] >= peak - 0.08) edge++;
+  const behind = share.slice(edge, edge + 3).reduce((n, v) => n + v, 0) / Math.max(1, share.slice(edge, edge + 3).length);
+  if (peak < 0.8 || edge >= most2 || edge < 0.1 * lh || behind > 0.88) return null; // (a stroke of the drawing has a hairline of light beside it, no edge)
+  // The drawing on every side, not a bubble whose outline or neighbour comes close on one ("MASA SIH?!": its own outline and
+  // the strokes beside it went). Eight directions round the paragraph: one may be blank, none where the drawing is pale (screentone).
+  const bx0 = Math.min(...text.map((m) => m.x0)), by0 = Math.min(...text.map((m) => m.y0)), bx1 = Math.max(...text.map((m) => m.x1)) + 1, by1 = Math.max(...text.map((m) => m.y1)) + 1;
+  const side = new Array(8).fill(0), blank = new Array(8).fill(0);
+  for (const r of out.slice(edge, edge + 3)) for (const p of r) {
+    const k = Math.floor((Math.atan2((((p / w) | 0) - (by0 + by1) / 2) / (by1 - by0), (p % w - (bx0 + bx1) / 2) / (bx1 - bx0)) + Math.PI) / Math.PI * 4) % 8;
+    side[k]++; if (L[p] > EDGE) blank[k]++;
+  }
+  if (side.filter((n, k) => blank[k] > 0.9 * n).length > (behind > 0.7 ? 0 : 1)) return null;
+  const hole = new Uint8Array(N);
+  for (const p of pix) hole[p] = 1;
+  for (const r of out.slice(0, edge + 2)) for (const p of r) hole[p] = 1;
+  const rgba = new Uint8ClampedArray(N * 4);
+  for (let y = 0; y < h; y++) rgba.set(data.subarray(((y0 + y) * W + x0) * 4, ((y0 + y) * W + x0 + w) * 4), y * w * 4);
+  continueArt(rgba, L, hole, w, h, Math.max(5, Math.round(lh * 0.4)));
+  for (let p = 0; p < N; p++) rgba[p * 4 + 3] = hole[p] ? 255 : 0;
+  const lx0 = bx0 - edge, ly0 = by0 - edge, lx1 = bx1 + edge, ly1 = by1 + edge;
+  return { box: [(x0 + lx0) / W * 100, (y0 + ly0) / H * 100, (lx1 - lx0) / W * 100, (ly1 - ly0) / H * 100],
+    patch: { x: x0 / W * 100, y: y0 / H * 100, w: w / W * 100, h: h / H * 100, pw: w, ph: h, data: rgba } };
+}
+// Fills a hole with the drawing around it, tile by tile from the rim inwards: each tile is copied from the spot whose
+// surroundings match best, so screentone keeps its dots and lines run on (averaging the neighbours left a grey smear).
+function continueArt(rgba, L, hole, w, h, T) {
+  const open = hole.slice(), sum = new Int32Array((w + 1) * (h + 1)); // sum: hole pixels in any rectangle at once
+  for (let y = 0; y < h; y++) for (let x = 0, r = 0; x < w; x++) { r += hole[y * w + x]; sum[(y + 1) * (w + 1) + x + 1] = sum[y * (w + 1) + x + 1] + r; }
+  const holes = (x, y, xe, ye) => sum[ye * (w + 1) + xe] - sum[y * (w + 1) + xe] - sum[ye * (w + 1) + x] + sum[y * (w + 1) + x];
+  const cols = Math.ceil(w / T), rows = Math.ceil(h / T), todo = new Uint8Array(cols * rows);
+  for (let r = 0; r < rows; r++) for (let q = 0; q < cols; q++) todo[r * cols + q] = holes(q * T, r * T, Math.min(w, q * T + T), Math.min(h, r * T + T)) ? 1 : 0;
+  const spots = []; // where a whole tile of drawing can be copied from
+  for (let y = 0; y + T <= h; y++) for (let x = 0; x + T <= w; x++) if (!holes(x, y, x + T, y + T)) spots.push(y * w + x);
+  if (!spots.length) return;
+  const skip = Math.max(1, spots.length / 5000), moves = []; // shortcut: a sample of the spots, then a close look round the best (0.3 s); all of them took 15 s on a 1600px page
+  for (let left = todo.reduce((n, v) => n + v, 0); left;) {
+    const rim = [];
+    for (let i = 0; i < todo.length; i++) if (todo[i]) {
+      const q = i % cols, r = (i / cols) | 0;
+      let done = 0;
+      for (let y = Math.max(0, r - 1); y <= Math.min(rows - 1, r + 1); y++) for (let x = Math.max(0, q - 1); x <= Math.min(cols - 1, q + 1); x++) if (!todo[y * cols + x]) done++;
+      if (done) rim.push([done, i]);
+    }
+    if (!rim.length) return; // nothing known to start from
+    rim.sort((p, q) => q[0] - p[0]);
+    for (const [, i] of rim) {
+      const tx = (i % cols) * T, ty = ((i / cols) | 0) * T, all = [];
+      for (let y = Math.max(0, ty - T); y < Math.min(h, ty + 2 * T); y++) for (let x = Math.max(0, tx - T); x < Math.min(w, tx + 2 * T); x++) if (!open[y * w + x]) all.push(y * w + x);
+      const known = [], stride = Math.max(1, all.length / 64);
+      for (let k = 0; k < all.length; k += stride) known.push(all[Math.floor(k)]);
+      let best = Infinity, bx = 0, by = 0;
+      const look = (sx, sy) => {
+        if (sx < 0 || sy < 0 || sx + T > w || sy + T > h || holes(sx, sy, sx + T, sy + T)) return;
+        const dx = sx - tx, dy = sy - ty;
+        let d = (Math.abs(dx) + Math.abs(dy)) / T * 40; // near spots first: far ones brought in strokes of another part of the drawing
+        for (const p of known) {
+          const x = p % w + dx, y = ((p / w) | 0) + dy;
+          d += x < 0 || y < 0 || x >= w || y >= h || hole[y * w + x] ? 90 : Math.abs(L[p] - L[y * w + x]);
+          if (d >= best) return;
+        }
+        best = d; bx = dx; by = dy;
+      };
+      for (const [dx, dy] of moves) look(tx + dx, ty + dy); // what fitted the tiles before often runs on
+      for (let k = 0; k < spots.length; k += skip) { const p = spots[Math.floor(k)]; look(p % w, (p / w) | 0); }
+      const [cx, cy] = [tx + bx, ty + by];
+      if (best < Infinity) for (let y = -6; y <= 6; y++) for (let x = -6; x <= 6; x++) look(cx + x, cy + y);
+      if (best < Infinity && !moves.some(([x, y]) => x === bx && y === by)) { moves.unshift([bx, by]); if (moves.length > 12) moves.pop(); }
+      for (let y = ty; y < Math.min(h, ty + T); y++) for (let x = tx; x < Math.min(w, tx + T); x++) {
+        const p = y * w + x, q = (y + by) * w + x + bx;
+        if (!open[p]) continue;
+        if (best < Infinity) { for (let k = 0; k < 3; k++) rgba[p * 4 + k] = rgba[q * 4 + k]; L[p] = L[q]; }
+        open[p] = 0;
+      }
+      todo[i] = 0; left--;
+    }
+  }
+}
+
 // How one translated line sits on the page, decided from the pixels alone (no DOM): is its source lettering erased
 // (patch) or covered by an opaque panel (solid), and in which box is the text laid out. content.js applies the plan;
 // tests/live/placement.js measures it on real pages with real model answers.
 //   t: the fitted line (fitBubbles), separated: every line drawn on the page, blocks: textBlocks(px),
 //   box: the box the line has now [x,y,w,h], user: the reader placed it by hand (its box is never moved)
-// returns { patch, solid, box, limit, plain, deg } - box/limit null = unchanged, limit false = clear it
+// returns { patch, solid, box, limit, plain, deg, outline, bg, fg } - box/limit null = unchanged, limit false = clear it,
+// outline: the text needs a white edge of its own, bg/fg: colours of the spot it was moved to
 // A rect pulled back from every other line it overlaps, on the side facing that line (the title's panel covered
 // half the subtitle beside it, live aa77c143/4).
 function clearOf([rx, ry, rw, rh], t, separated) {
@@ -1393,6 +1712,13 @@ function planLine(px, t, separated, blocks, box, user) {
   // so nothing to cover). White text on a black panel the fit can't read keeps its panel (dark bg).
   if (t.fit === 'kept' && !user && px && !t.rehomed) return rehome(px, t, separated, blocks, box, user, out);
   const plan = planHere(px, t, separated, blocks, box, user, out);
+  // A box drawn across several panels with the lettering in one corner of it: the slab hid all of them and the text stood
+  // in the middle, outside its caption (live report, 12/2026). The lettering found inside is the place.
+  if (px && !user && !plan.outline && !t.rehomed && t.fit && t.fit !== 'kept') {
+    const held = blocks.filter((k) => !k.faded && k.n >= 6 && Math.max(0, Math.min(k.x + k.w, t.x + t.w) - Math.max(k.x, t.x)) * Math.max(0, Math.min(k.y + k.h, t.y + t.h) - Math.max(k.y, t.y)) >= 0.6 * k.w * k.h);
+    const x = Math.min(...held.map((k) => k.x)), y = Math.min(...held.map((k) => k.y)), w = Math.max(...held.map((k) => k.x + k.w)) - x, h = Math.max(...held.map((k) => k.y + k.h)) - y;
+    if (held.length && w * h < 0.6 * t.w * t.h && inkBeside(px, t, [x, y, w, h]) > 0.15) return planAt(px, t, { x, y, w, h }, separated, blocks);
+  }
   // Not erased, not a panel over its lettering, and the box sits on the drawing (neither paper nor a plain black
   // caption): the fit took art strokes for letters ("Hộc…", "Ha…" on hair beside the small "Fu…" bubbles they
   // translate, "Ưa…" as a black slab, live Inbi na Doukutsu ch.4/7). Handled like an unconfirmed line.
@@ -1408,6 +1734,18 @@ function planLine(px, t, separated, blocks, box, user) {
   if (!plan.patch && !plan.solid && !plan.float && !user && px && !t.rehomed && !covering && (L0 >= 60 || onArt(px, here))) return rehome(px, t, separated, blocks, box, user, { patch: null, solid: null, box: null, limit: null, plain: false, deg: 0, float: false });
   return plan;
 }
+// Share of dark pixels in a box, the part [x, y, w, h] left out: a bubble has next to none around its lettering.
+function inkBeside(px, b, [x, y, w, h]) {
+  const { width: W, height: H, data } = px;
+  let n = 0, dark = 0;
+  for (let yy = Math.max(0, Math.floor(b.y / 100 * H)); yy < Math.min(H, (b.y + b.h) / 100 * H); yy += 2) for (let xx = Math.max(0, Math.floor(b.x / 100 * W)); xx < Math.min(W, (b.x + b.w) / 100 * W); xx += 2) {
+    const X = xx / W * 100, Y = yy / H * 100;
+    if (X >= x && X <= x + w && Y >= y && Y <= y + h) continue;
+    const i = (yy * W + xx) * 4;
+    n++; if (0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2] < 100) dark++;
+  }
+  return n ? dark / n : 0;
+}
 // Share of light paper and of near-black in a box: neither mostly = the drawing.
 function onArt(px, [x, y, w, h]) {
   const { width: W, height: H, data } = px;
@@ -1419,6 +1757,15 @@ function onArt(px, [x, y, w, h]) {
   }
   return n > 0 && light < 0.6 * n && dark < 0.85 * n;
 }
+// The line planned again on lettering found elsewhere (k), in the colours of that spot: a caption's text met with a box on
+// the black gutter kept its black slab.
+function planAt(px, t, k, separated, blocks) {
+  const box = [k.x, k.y, k.w, k.h], at = { x: k.x, y: k.y, w: k.w, h: k.h }, { bg, fg } = fitBubbles(px, [{ ...t, ...at }], false)[0] || t;
+  const t2 = { ...t, ...at, bg, fg, core: box, full: undefined, fit: 'block', rehomed: true }; // rehomed: moved once, never again
+  const r = planLine(px, t2, separated.map((u) => (u === t ? t2 : u)), blocks, box, false);
+  if (!r.box) { r.box = box; if (r.limit === null) r.limit = box; }
+  return Object.assign(r, bg && { bg, fg });
+}
 function rehome(px, t, separated, blocks, box, user, out) {
   {
     const m = /(\d+),\s*(\d+),\s*(\d+)/.exec(t.bg || ''), L = m ? 0.299 * m[1] + 0.587 * m[2] + 0.114 * m[3] : 255;
@@ -1428,18 +1775,27 @@ function rehome(px, t, separated, blocks, box, user, out) {
       .map((k) => ({ k, d: Math.hypot(Math.max(0, Math.abs(cx - (k.x + k.w / 2)) - k.w / 2), Math.max(0, Math.abs(cy - (k.y + k.h / 2)) - k.h / 2)) }))
       .filter((p) => p.d <= Math.max(4, 0.6 * Math.max(t.w, t.h))).sort((p, q) => p.d - q.d)[0];
     if (near) {
-      const k = near.k, t2 = { ...t, x: k.x, y: k.y, w: k.w, h: k.h, core: [k.x, k.y, k.w, k.h], full: undefined, fit: 'block', rehomed: true }; // rehomed: moved once, never again
-      const r = planLine(px, t2, separated.map((u) => (u === t ? t2 : u)), blocks, [k.x, k.y, k.w, k.h], user);
-      if (!r.box) { r.box = [k.x, k.y, k.w, k.h]; if (r.limit === null) r.limit = r.box; }
-      return r;
+      return planAt(px, t, near.k, separated, blocks);
     }
     // white text on a plain black caption the fit can't read: its panel stays; anywhere else no slab over the art
     const under = blocks.some((k) => !k.faded && Math.max(0, Math.min(k.x + k.w, box[0] + box[2]) - Math.max(k.x, box[0])) * Math.max(0, Math.min(k.y + k.h, box[1] + box[3]) - Math.max(k.y, box[1])) >= 0.3 * k.w * k.h);
+    // (a short one, "I SEE…", that the page's text blocks skip)
+    const edged = !under && !user && t.kind !== 'sfx' && !t.sfx && liftOutlined(px, { x: box[0], y: box[1], w: box[2], h: box[3] });
+    if (edged) return planHere(px, t, separated, blocks, box, user, out, edged);
     if (!under && (L >= 60 || onArt(px, box))) { out.float = true; out.limit = box; return out; }
   }
   return planHere(px, t, separated, blocks, box, user, out);
 }
-function planHere(px, t, separated, blocks, box, user, out) {
+function planHere(px, t, separated, blocks, box, user, out, edged = px && t.kind !== 'sfx' && !t.sfx && liftOutlined(px, t.full || t)) {
+  if (edged && !cleanPatch(px, { x: t.x, y: t.y, w: t.w, h: t.h, kind: t.kind, bg: t.bg })?.inner) { // (a closed bubble is one, whatever touches it)
+    out.patch = edged.patch; out.outline = true;
+    if (!user) { // the drawing shows all around: the text stays where the lettering was
+      const [x, y, w, h] = edged.box;
+      out.box = out.limit = clearOf([x - w * 0.05, y - h * 0.05, w * 1.1, h * 1.1], t, separated);
+      out.plain = true;
+    }
+    return out;
+  }
   const lum = /(\d+),\s*(\d+),\s*(\d+)/.exec(t.bg || '');
   const toned = lum && (() => { const v = 0.299 * lum[1] + 0.587 * lum[2] + 0.114 * lum[3]; return v > 70 && v < 190; })();
   let solid = null;
@@ -1488,9 +1844,9 @@ function planHere(px, t, separated, blocks, box, user, out) {
         const [cx, cy, cw, ch] = t.kind === 'box' ? [er.x + er.w * 0.05, er.y + er.h * 0.05, er.w * 0.9, er.h * 0.9] : !lettering.length ? t.core
           : [lx0, ly0, Math.min(t.core[0] + t.core[2], Math.max(...lettering.map((k) => k.x + k.w))) - lx0, Math.min(t.core[1] + t.core[3], Math.max(...lettering.map((k) => k.y + k.h))) - ly0];
         const px0 = c.x / 100 * W, py0 = c.y / 100 * H;
-        const count = ([qx0, qy0, qw, qh]) => {
+        const count = ([qx0, qy0, qw, qh], step = 2) => {
           let ink = 0, left = 0;
-          for (let y = Math.floor(qy0 / 100 * H); y < (qy0 + qh) / 100 * H; y += 2) for (let x = Math.floor(qx0 / 100 * W); x < (qx0 + qw) / 100 * W; x += 2) {
+          for (let y = Math.floor(qy0 / 100 * H); y < (qy0 + qh) / 100 * H; y += step) for (let x = Math.floor(qx0 / 100 * W); x < (qx0 + qw) / 100 * W; x += step) {
             const i = (y * W + x) * 4;
             if (Math.abs(d[i] - bg[0]) + Math.abs(d[i + 1] - bg[1]) + Math.abs(d[i + 2] - bg[2]) < 150) continue;
             // ink inside another line's box is that line's to erase (a bubble split in two lobes: the second
@@ -1503,7 +1859,10 @@ function planHere(px, t, separated, blocks, box, user, out) {
           }
           return [ink, left];
         };
-        const [ink, left] = count([cx, cy, cw, ch]);
+        // (counted on the letters the detector saw: the bubble's own outline crosses the lettering's corners, and a bubble
+        // erased cleanly became a white rectangle over the art)
+        const own = lettering.flatMap((k) => k.letters).filter((l) => l[0] >= cx - 0.5 && l[1] >= cy - 0.5 && l[0] + l[2] <= cx + cw + 0.5 && l[1] + l[3] <= cy + ch + 0.5);
+        const [ink, left] = own.length >= 6 ? own.map((l) => count(l, 1)).reduce((s, q) => [s[0] + q[0], s[1] + q[1]], [0, 0]) : count([cx, cy, cw, ch]);
         // see-through bubble (the drawing stays around the erased letters): the translation must stay on the
         // erased lettering, not spread over the art inside a box wider than the bubble (live Gokuaku 623565ad/10)
         if (lettering.length && ink > 40 && left <= 0.2 * ink) { const [i2, l2] = count(t.core); if (l2 > 0.2 * i2) seeThrough = [cx, cy, cw, ch]; }
@@ -1515,10 +1874,18 @@ function planHere(px, t, separated, blocks, box, user, out) {
         if (light && ink > 40 && left > (t.kind === 'box' ? 0.1 : 0.2) * ink) { c = null; solid = er; }
       }
       if (c) {
+        spareDrawing(px, c, blocks.filter((k) => !k.faded && mine(k)).flatMap((k) => k.letters));
         out.patch = c;
         // the bubble's own shape is known: a box that spilled past its outline is pulled back inside it,
         // so the translation is laid out in the bubble, not across its edge
+        // (the part of it centred on the lettering: a tail or a second lobe on one side pulled the text off the bubble)
         const n = c.inner;
+        if (n && t.core) {
+          const [kx, ky, kw, kh] = t.core, cx = kx + kw / 2, cy = ky + kh / 2;
+          const hw = Math.max(kw / 2, Math.min(cx - n.x, n.x + n.w - cx)), hh = Math.max(kh / 2, Math.min(cy - n.y, n.y + n.h - cy));
+          const x0 = Math.max(n.x, cx - hw), y0 = Math.max(n.y, cy - hh);
+          Object.assign(n, { w: Math.min(n.x + n.w, cx + hw) - x0, h: Math.min(n.y + n.h, cy + hh) - y0, x: x0, y: y0 });
+        }
         if (n && !user) out.limit = [n.x, n.y, n.w, n.h];
         if (!n && seeThrough && !user) {
           const [sx, sy, sw, sh] = seeThrough, mx = sw * 0.04, my = sh * 0.04;
@@ -1606,18 +1973,19 @@ function planHere(px, t, separated, blocks, box, user, out) {
 // eslint-disable-next-line no-unused-vars
 function roomAround(px, core) {
   const { width: W, height: H, data } = px;
-  const x0 = Math.floor(core[0] / 100 * W), y0 = Math.floor(core[1] / 100 * H);
-  const x1 = Math.ceil((core[0] + core[2]) / 100 * W), y1 = Math.ceil((core[1] + core[3]) / 100 * H);
+  const x0 = Math.max(0, Math.floor(core[0] / 100 * W)), y0 = Math.max(0, Math.floor(core[1] / 100 * H));
+  const x1 = Math.min(W, Math.ceil((core[0] + core[2]) / 100 * W)), y1 = Math.min(H, Math.ceil((core[1] + core[3]) / 100 * H));
   if (x1 - x0 < 4 || y1 - y0 < 4) return null;
   const lum = (x, y) => { const i = (y * W + x) * 4; return 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]; };
   // light paper around the letters, or there is no "room" to speak of (dark panels, art)
-  let paper = 0, seen = 0;
-  for (let y = y0; y < y1; y += 2) for (const x of [Math.max(0, x0 - 3), Math.min(W - 1, x1 + 2)]) { seen++; if (lum(x, y) > 200) paper++; }
+  let paper = 0, seen = 0, light = 0;
+  for (let y = y0; y < y1; y += 2) for (const x of [Math.max(0, x0 - 3), Math.min(W - 1, x1 + 2)]) { seen++; light = Math.max(light, lum(x, y)); if (lum(x, y) > 200) paper++; }
   if (paper < 0.6 * seen) return null;
   // 0.2x the lettering per side (page 4, 17 models: 0.8x spilled 9.4% of box area outside the bubbles, 0.2x 7.5%;
   // shorter rays made text too small: 0.1x -> 20 lines too small vs 15)
   const grow = Math.round(Math.min(0.1 * Math.min(W, H), 0.2 * Math.max(x1 - x0, y1 - y0)));
-  const dark = (x, y) => lum(x, y) < 150;
+  // (grey well below the paper is a toned background: letters over the outline start the ray already outside the bubble)
+  const dark = (x, y) => lum(x, y) < Math.max(150, light - 45);
   const ray = (sx, sy, dx, dy) => {
     let d = 0;
     for (let x = sx, y = sy; d < grow; d++, x += dx, y += dy) {

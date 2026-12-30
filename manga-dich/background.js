@@ -634,6 +634,7 @@ function parseBubbles(text, size, marks = []) {
 async function probe({ provider, key, model, base }) {
   const bubbles = parseBubbles(await providerFor(provider, base).translate(key, model, await testImage(), 'Đây là trang đầu tiên.', PROBE_TIMEOUT_S));
   if (!bubbles.length) throw new Error('Model không đọc được chữ trong ảnh thử.');
+  if (!bubbles.some((b) => VI_MARKS.test(b.text.normalize('NFC')))) throw new Error('Model đọc được chữ nhưng không dịch ra tiếng Việt.');
   // every probe bubble must get a box whose centre lands inside it
   const hit = ([cx, cy, rx, ry]) => bubbles.some((b) => {
     const x = (b.x + b.w / 2) * PROBE_W / 100, y = (b.y + b.h / 2) * PROBE_H / 100;
@@ -996,16 +997,19 @@ let wakeTimer = null;
 // A cached page as the reader's SFX switch wants it. idx: the place in the cache, which correct() needs
 const shownOf = (hit, sfx) => (sfx ? hit.bubbles : hit.bubbles.map((b, idx) => ({ ...b, idx })).filter((b) => !b.sfx && !looksSfx(b)));
 
+// A stored page that still answers this request. Not one stored as "already Vietnamese" when "Vẫn dịch" was pressed, nor one
+// stored as empty although the page has text blocks: an answer the model fumbled, it stuck through every F5.
+const usable = (hit, noVi, marks) => hit && !(hit.vi ? noVi : marks?.length && !hit.bubbles?.length);
 async function enqueue(key, job, urgent, resolve, onDraft, tag) {
   // a twin request may have finished while we were getting here: its result is already in the cache
   const hit = (await chrome.storage.local.get(key))[key];
-  if (hit && !(hit.vi && job.noVi)) { resolve({ bubbles: shownOf(hit, job.sfx !== false), ...(hit.vi && { vi: true }) }); return; }
+  if (usable(hit, job.noVi, job.marks)) { resolve({ bubbles: shownOf(hit, job.sfx !== false), ...(hit.vi && { vi: true }) }); return; }
   if (job.req?.cancelled) { resolve({ error: 'Đã huỷ' }); return; }
   if (job.req?.back) { resolve({ error: 'Đã lướt qua', restart: true }); return; }
   if (job.req?.front) urgent = true;
   let w = waiters.get(key);
   if (!w) waiters.set(key, (w = new Set()));
-  w.add({ resolve, onDraft, tag });
+  w.add({ resolve, onDraft, tag, req: job.req });
   if (running.has(key)) return; // job in flight: our waiter resolves when it does
   const q = pending.find((p) => p.key === key);
   if (q) { // already waiting: just bump priority if asked
@@ -1093,6 +1097,10 @@ async function run(item) {
       return;
     }
     if (!waiters.get(key)?.size) { waiters.delete(key); return; } // cancelled meanwhile: no paid retry for nobody
+    // scrolled past while it ran: no paid retry for a page nobody looks at, it asks again when it is near (rank)
+    const left = waiters.get(key);
+    for (const w of [...left]) if (w.req?.back) { left.delete(w); w.resolve({ error: 'Đã lướt qua', restart: true }); }
+    if (!left.size) { waiters.delete(key); return; }
     job.tries = e.sleptThrough ? Q_TRIES : (job.tries || 0) + 1;
     if (job.tries < Q_TRIES) {
       // flaky answer (broken JSON, HTTP 524, a 200-wrapped gateway error): retry with backoff, but
@@ -1146,13 +1154,12 @@ async function translatePage({ data, mime, w, h, url, context, site, seriesLabel
     });
   }
   const hit = (await chrome.storage.local.get(key))[key];
-  // (a page stored as "already Vietnamese" is read again when you press "Vẫn dịch" on it)
   // (pages cached before looksSfx: their unflagged drawn sounds are dropped here too when SFX is off)
-  if (hit && !(hit.vi && noVi)) return { bubbles: shownOf(hit, sfx), key, moves: hit.moves, ...(hit.vi && { vi: true }) }; // same page already translated by this model: no API call
+  // okMarks: numbered text blocks drawn on the image by the page (content.js grab): checked here, they come from a page
+  const okMarks = Array.isArray(marks) && !part ? marks.filter((m) => m && Number.isInteger(m.id) && ['x', 'y', 'w', 'h'].every((k) => Number.isFinite(m[k]))).slice(0, 40) : [];
+  if (usable(hit, noVi, okMarks)) return { bubbles: shownOf(hit, sfx), key, moves: hit.moves, ...(hit.vi && { vi: true }) }; // same page already translated by this model: no API call
   // the read pass alone (no polish model in it): reused when only the polish was lost (reload, error)
   const draftKey = 'd' + (await cacheKey(models[provider] + (sfx ? '' : '-sfx') + (part ? '+part' : ''), data)).slice(1);
-  // numbered text blocks drawn on the image by the page (content.js grab): checked here, they come from a page
-  const okMarks = Array.isArray(marks) && !part ? marks.filter((m) => m && Number.isInteger(m.id) && ['x', 'y', 'w', 'h'].every((k) => Number.isFinite(m[k]))).slice(0, 40) : [];
   const job = { key, draftKey, size: w > 0 && h > 0 ? { w, h } : null, data, mime, context, site, seriesLabel, provider, base: bases[provider], model: models[provider], polishModel, apiKey: keys[provider], doPolish, sfx, part, marks: okMarks, noVi, stream, fastRead, gen, req };
   return new Promise((resolve) => enqueue(key, job, urgent, (r) => resolve(r?.error ? r : { ...r, key }), onDraft, req.tag));
 }
@@ -1212,14 +1219,15 @@ async function translateJob(job, onDraft, release) {
     : context ? `Lời thoại trang trước (giữ xưng hô nhất quán):\n${context}` : 'Đây là trang đầu tiên.';
   // numbered text blocks (content.js): the model names the frame, the pixels give the position
   const markNote = !part && marks.length ? markNoteFor(marks.length) : '';
-  const prompt = (head ? head + '\n\n' : '') + where + markNote;
+  let prompt = (head ? head + '\n\n' : '') + where + markNote;
   const learn = !doPolish && !part && !!site; // polish off: a memory-only text call after the page (src/who needed)
   // SFX off: the source text is needed to tell drawn sound from speech (looksSfx), recovery crops included
   const readJob = { ...pageJob(doPolish || learn || !sfx, marks.length > 0, doPolish), fast: job.fastRead !== false }; // the "AI đọc ảnh nhanh" switch
   const call = () => P.translate(apiKey, model, { data, mime }, prompt, undefined, readJob);
   // Already read before (F5 / extension reload / a polish error mid-page): the image was paid for once,
   // reuse those lines and only redo the text-only polish - never send the image again.
-  const saved = draftKey && !part && (await chrome.storage.local.get(draftKey))[draftKey];
+  const draftHit = draftKey && !part && (await chrome.storage.local.get(draftKey))[draftKey];
+  const saved = draftHit?.bubbles?.length || !marks.length ? draftHit : null; // (an empty one is no reading of a page with text blocks)
   // F1: a weak model can answer the instruction itself ("Đây là trang đầu tiên.") as a line on the page
   const ECHO = ['đây là trang đầu tiên', 'lời thoại trang trước', 'giữ xưng hô nhất quán', 'lời thoại đã dịch của trang này'];
   // a bubble holding only "!" / "?!" / "..." has nothing to translate; models still invent a line for it
@@ -1247,7 +1255,12 @@ async function translateJob(job, onDraft, release) {
   // a page that clearly has text but came back with zero boxes is a model flake (seen with gpt-5.6-sol,
   // 1 run in 7): one retry, not a loop - a genuinely textless page pays a second call instead of lying.
   // A recovery crop may hold no text at all (the pixel finder's false alarm): no retry there.
-  if (!bubbles.length && !part) bubbles = await read();
+  // The same question got the same answer from some models: told that lettering was found, and where.
+  if (!bubbles.length && !part) {
+    if (marks.length) prompt = `LƯU Ý: lần trước trả danh sách RỖNG, nhưng máy đã thấy chữ trong ${marks.length} khung đỏ. Đọc kỹ từng khung rồi dịch.\n\n` + prompt;
+    bubbles = await read();
+  }
+  const nothing = !bubbles.length && marks.length > 0; // before the SFX switch: a page of sounds only was read right
   // Vietnamese almost always carries diacritics; a multi-word "translation" without any is the source text
   // copied back (live MangaDex run: a recovery crop answered in Indonesian). Ask once more, then drop.
   const VI = /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i;
@@ -1259,6 +1272,7 @@ async function translateJob(job, onDraft, release) {
     else bubbles = bubbles.filter((b) => !untranslated(b));
   }
   if (!sfx) bubbles = bubbles.filter((b) => !b.sfx); // user turned SFX off: drop tagged bubbles
+  if (nothing) { onDraft?.([]); return { bubbles: [] }; } // not stored: the next visit asks again
   if (draftKey && !part && doPolish) await cachePut(draftKey, bubbles); // counted like a page: a polish that always fails leaves only drafts
   }
   // The page is already in Vietnamese (a Vietnamese scanlation): nothing to translate. Stored as such, so F5 costs
@@ -1480,7 +1494,7 @@ async function inject(tabId, quiet = false) {
   // every start says how it was started: a manual press after an auto start must count as manual (it binds
   // translation to the series you pressed on - content.js), and an auto start stays quiet
   await chrome.scripting.executeScript({ target: { tabId }, func: (q) => { window.__mdQuiet = q; }, args: [!!quiet] });
-  await chrome.scripting.executeScript({ target: { tabId }, files: ['fit.js', 'text.js', 'series.js', 'content.js'] });
+  await chrome.scripting.executeScript({ target: { tabId }, files: ['fit.js', 'text.js', 'series.js', 'content.js', 'dock.js'] });
 }
 // Auto sites: every page load on a host the user switched on starts translating by itself, so a reader
 // never has to open the popup per chapter. quiet: no "no manga page here" notice on the site's other pages.
@@ -1491,7 +1505,9 @@ chrome.tabs?.onUpdated.addListener(async (tabId, info, tab) => {
   if ((info.status !== 'complete' && !info.url) || !/^https?:/.test(tab.url || '')) return;
   if (!READER_URL.test(new URL(tab.url).pathname)) return; // home page, search, series page: nothing to read
   const { autoSites = [] } = await chrome.storage.local.get('autoSites');
-  if (autoSites.includes(hostOf(tab.url))) inject(tabId, true).catch(() => {});
+  const started = autoSites.includes(hostOf(tab.url)) ? inject(tabId, true)
+    : chrome.scripting.executeScript({ target: { tabId }, files: ['series.js', 'dock.js'] }); // only the button: nothing is read or sent until you press it
+  started.catch(() => {});
 });
 chrome.commands?.onCommand.addListener(async (cmd) => {
   if (cmd !== 'translate-tab') return;

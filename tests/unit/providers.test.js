@@ -275,6 +275,23 @@ const call = (msg) => new Promise((res) => listener(msg, null, res));
   await call({ type: 'translate', data: 'DD', mime: 'image/jpeg' });
   assert.equal(fetches, 2, 'empty answer retried once: 2 page calls, polish skips an empty page');
 
+  // the pixels found lettering: the second try says so, and an empty answer is not kept (it stuck through every F5)
+  {
+    const marks = [{ id: 1, x: 10, y: 10, w: 20, h: 10 }], req = { type: 'translate', data: 'D1', mime: 'image/jpeg', marks }, bodies = [];
+    const plain = ctx.fetch;
+    ctx.fetch = (u, init) => { bodies.push(init?.body || ''); return plain(u, init); };
+    fetches = 0;
+    assert.equal((await call(req)).bubbles.length, 0);
+    assert.equal(fetches, 2);
+    assert.ok(!bodies[0].includes('RỖNG') && bodies[1].includes('RỖNG'), 'the retry names the frames');
+    replies = { 'https://openrouter.ai': { choices: [{ message: { content: '{"bubbles":[{"marks":[1],"text":"Có chữ"}]}' } }] } };
+    assert.equal((await call(req)).bubbles[0].text, 'Có chữ', 'asked again on the next visit');
+    const key = Object.keys(store).find((k) => k.startsWith('c:') && store[k].bubbles?.[0]?.text === 'Có chữ');
+    store[key] = { t: 1, bubbles: [] }; // stored by an earlier version
+    assert.equal((await call(req)).bubbles.length, 1, 'an old empty entry is not trusted');
+    ctx.fetch = plain;
+  }
+
   // queue: two tabs requesting the same page make ONE set of API calls; a flaky first answer is retried
   // before anyone sees an error; the finished result is served to both, and later calls hit the cache
   vm.runInContext('Q_RETRY_MS = 5', ctx); // keep the retry backoff short for the test

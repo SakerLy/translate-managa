@@ -102,6 +102,32 @@ const row = (a, b) => `${a} ↔ ${b} (bạn cùng lớp): ${a} xưng tớ gọi 
     await p; await sleep(150);
     assert.equal(n, 1, how + ': no retry for nobody');
   }
+  // scrolled past while its call was running and failing: not paid for again, the page may ask later
+  {
+    let n = 0;
+    const w = load(async () => { n++; await sleep(40); return resp({ error: { message: 'bad gateway' } }, 502); });
+    w.on.connect({ name: 'md-draft-3', onDisconnect: { addListener() {} }, postMessage() {} });
+    const p = w.send(msg('R', '', { draftPort: 'md-draft-3' }));
+    while (!n) await sleep(1);
+    await w.send({ type: 'rank', tag: 'md-draft-3', seen: false });
+    assert.deepEqual([(await p).restart, n], [true, 1]);
+  }
+  // a page scrolled past does not hand back the crop call that shares its tag
+  {
+    let n = 0;
+    const w = load(async () => { n++; await sleep(40); return n === 1 ? resp({ error: { message: 'bad gateway' } }, 502) : page(1); });
+    const p = w.send(msg('S', '', { part: true, tag: 'md-draft-4' }));
+    while (!n) await sleep(1);
+    w.ev("asked.add({ tag: 'md-draft-4', onDraft() {}, back: true })");
+    assert.equal((await p).bubbles?.length, 1);
+  }
+  // the model check refuses a model that reads the page and hands the English back
+  for (const [a, b, ok] of [['WHERE ARE YOU GOING?!', "I'M GOING HOME NOW.", false], ['Cậu đi đâu đấy?!', 'Tớ về nhà đây.', true]]) {
+    const w = load(async () => chat({ bubbles: [{ box_2d: [200, 160, 400, 380], src: 'x', text: a }, { box_2d: [625, 620, 825, 850], src: 'y', text: b }] }));
+    w.ev("testImage = async () => ({ data: 'x', mime: 'image/png' })");
+    const r = await w.ev('probe')({ provider: 'custom', key: 'k', model: 'm', base: 'http://localhost:1/v1' }).then(() => true, (e) => (assert.match(e.message, /không dịch/), false));
+    assert.equal(r, ok, a);
+  }
   // cancelled before it reached the queue (its image still downloading): never sent to the AI
   {
     let n = 0;
@@ -213,6 +239,20 @@ const row = (a, b) => `${a} ↔ ${b} (bạn cùng lớp): ${a} xưng tớ gọi 
     assert.deepEqual(['/chapter/' + id + '/5', '/read/alpha/12', '/read/alpha/13', '/x-chapter-12/3', '/chapter/5', '/chapter/abc/4'].map(chapterOf), ['/chapter/' + id, '/read/alpha/12', '/read/alpha/13', '/x-chapter-12', '/chapter/5', '/chapter/abc']);
     assert.equal(key('/chapters/01J76XYDD2K4X9G7P2MQQTX1PB'), 'site.com', 'not a new, empty memory for every chapter');
     assert.equal(key('/manga/one-piece/chapters/12'), 'site.com/manga/one-piece');
+  }
+  // where the picture is inside its <img>; a page stacked under another one is not on screen
+  {
+    const rect = (style, W = 800, H = 1200) => {
+      const r = vm.runInNewContext('(() => {' + /const rectOf = [\s\S]+?\n  };/.exec(src('content.js').replace(/\r/g, ''))[0] + '; return rectOf(img); })()', {
+        img: { naturalWidth: W, naturalHeight: H, getBoundingClientRect: () => ({ left: 0, top: 0, right: 1200, bottom: 900, width: 1200, height: 900 }) },
+        getComputedStyle: () => ({ visibility: 'visible', objectFit: 'fill', objectPosition: '50% 50%', ...style }) });
+      return [r.left, r.top, r.width, r.height].map(Math.round);
+    };
+    assert.deepEqual(rect({}), [0, 0, 1200, 900]);
+    assert.deepEqual(rect({ objectFit: 'contain' }), [300, 0, 600, 900]);
+    assert.deepEqual(rect({ objectFit: 'contain', objectPosition: '0px 0px' }), [0, 0, 600, 900]);
+    assert.deepEqual(rect({ objectFit: 'scale-down' }, 400, 600), [400, 150, 400, 600]);
+    assert.deepEqual(rect({ visibility: 'hidden' }), [0, 0, 0, 0]);
   }
   // an auto-translated site starts again at every page change: what you stopped or cancelled stays so
   for (const held of [true, false]) {

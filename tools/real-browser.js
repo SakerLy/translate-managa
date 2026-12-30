@@ -87,12 +87,12 @@ const MEASURE = `(() => {
       for (const t of targetInfos.filter((t) => t.type === 'service_worker' && t.url.startsWith('chrome-extension://'))) {
         const { sessionId } = await send('Target.attachToTarget', { targetId: t.targetId, flatten: true });
         const name = await evaluate(sessionId, `typeof chrome !== 'undefined' && chrome.runtime?.getManifest ? chrome.runtime.getManifest().name : ''`).catch(() => '');
-        if (name === 'Manga Dịch') { sw = t; swS = sessionId; break; }
+        if (name === 'Dịch Manga') { sw = t; swS = sessionId; break; }
         await send('Target.detachFromTarget', { sessionId }).catch(() => {});
       }
       if (!sw) await sleep(500);
     }
-    if (!sw) throw new Error('Manga Dịch service worker not found (--load-extension refused?)');
+    if (!sw) throw new Error('Dịch Manga service worker not found (--load-extension refused?)');
     const hosts = [...new Set(urls.map((u) => new URL(u).hostname.replace(/^www\./, '')))];
     await evaluate(swS, `chrome.storage.local.set(${JSON.stringify({
       provider: PROVIDER, keys: { [PROVIDER]: KEY }, models: { [PROVIDER]: MODEL }, bases: { [PROVIDER]: process.env.BASE || '' }, autoSites: hosts,

@@ -2,181 +2,261 @@
 <html lang="vi">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Cài đặt · Manga Dịch</title>
+<title>Cài đặt Dịch Manga</title>
 <link rel="stylesheet" href="ui.css">
 <style>
-  .top { position: sticky; top: 0; z-index: 2; background: color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter: blur(8px); border-bottom: 1px solid var(--border); }
-  .top .in { max-width: 820px; margin: 0 auto; padding: 14px 20px; display: flex; align-items: center; gap: 12px; }
-  .top h1 { font-size: 16px; }
-  .top nav { margin-left: auto; display: flex; gap: 4px; flex-wrap: wrap; }
-  .top nav a { padding: 5px 10px; border-radius: 8px; color: var(--muted); text-decoration: none; font-weight: 600; font-size: 12.5px; }
-  .top nav a:hover { background: var(--surface); color: var(--text); }
-  /* minmax(0,1fr): long one-line model errors must not widen the column past 820px (real report: page shifted) */
-  main { max-width: 820px; margin: 0 auto; padding: 20px 20px 60px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; }
-  .card { padding: 20px; scroll-margin-top: 80px; min-width: 0; }
-  .card > header { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 16px; }
-  .card > header h2 { font-size: 15px; }
-  .card > header p { margin: 2px 0 0; color: var(--muted); font-size: 12.5px; }
-  .num { flex: none; width: 26px; height: 26px; border-radius: 50%; background: var(--accent-soft); color: var(--accent); display: grid; place-items: center; font-weight: 800; font-size: 12px; }
-  .providers { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px; margin-bottom: 16px; }
-  .prov { position: relative; display: block; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; cursor: pointer; background: var(--card); }
-  .prov:hover { border-color: var(--muted); }
-  .prov input { position: absolute; opacity: 0; }
-  .prov b { display: block; font-size: 13px; }
-  .prov span { color: var(--muted); font-size: 11.5px; }
-  .prov:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
-  .prov:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 1px; }
-  .prov .tag { position: absolute; top: 8px; right: 8px; font-size: 10px; font-weight: 700; color: var(--ok); }
-  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
-  @media (max-width: 640px) { .grid2 { grid-template-columns: 1fr; } .top nav { display: none; } }
-  .field { margin-bottom: 14px; }
-  .status { margin-top: 12px; padding: 10px 12px; border-radius: 10px; background: var(--surface); white-space: pre-wrap; word-break: break-word; min-height: 1.5em; }
-  .status.ok { background: var(--ok-soft); color: var(--ok); } .status.err { background: var(--err-soft); color: var(--err); }
-  .status:empty { display: none; }
-  .models { margin-top: 12px; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; max-height: 300px; overflow-y: auto; }
-  .models > div { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-top: 1px solid var(--border); }
-  .models > div:first-child { border-top: 0; }
-  .models .name { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .models .name { flex: 0 1 auto; }
-  .models .res { flex: 1 1 0; min-width: 0; text-align: right; font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .models .res.ok { color: var(--ok); } .models .res.err { color: var(--err); }
-  .models .cur { background: var(--accent-soft); }
-  /* "Đã lưu" sits beside the title: on its own line it left an empty row under the header while hidden */
-  .title { display: flex; align-items: baseline; gap: 10px; }
-  .saved { font-size: 12px; color: var(--ok); opacity: 0; transition: opacity .2s; }
+  body { display: grid; grid-template-columns: 220px minmax(0, 680px); gap: 56px; justify-content: center; padding: 0 24px; }
+  .side { position: sticky; top: 0; align-self: start; padding: 40px 0; }
+  .side h1 { font-size: 20px; padding-left: 12px; }
+  .side .ver { display: block; margin: 2px 0 0; }
+  .side nav { display: grid; gap: 2px; margin: 20px 0 16px; }
+  .side nav button { padding: 8px 12px; border: 0; border-radius: 8px; background: none; text-align: left; font-weight: 600; white-space: nowrap; }
+  .side nav button:hover { background: var(--wash); }
+  .side nav button[aria-current] { background: var(--accent); color: var(--on-accent); }
+  .saved { padding-left: 12px; color: var(--accent); font-weight: 600; font-size: 13px; opacity: 0; transition: opacity .2s; }
   .saved.on { opacity: 1; }
-  .sites { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
-  .chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 6px 4px 10px; border-radius: 999px; background: var(--surface); border: 1px solid var(--border); font-size: 12.5px; }
-  .chip button { border: 0; background: none; color: var(--muted); padding: 0 4px; font-size: 14px; line-height: 1; }
-  kbd { font: 600 12px ui-monospace, Consolas, monospace; padding: 2px 6px; border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 6px; background: var(--surface); }
-  .ver{font-size:.55em;font-weight:500;opacity:.6;margin-left:4px}
+
+  /* minmax(0,1fr) above: long one-line model errors must not widen the column (real report: page shifted) */
+  main { padding: 40px 0 96px; min-width: 0; }
+  h2 { font-size: 22px; }
+  h2 + p { margin: 4px 0 20px; color: var(--muted); max-width: 60ch; }
+  .field { margin-top: 20px; }
+  .lbl { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; font-weight: 600; margin-bottom: 6px; }
+  h3.lbl { margin: 0; font: inherit; font-weight: 600; }
+  h3.lbl + .hint { margin: 0; }
+  .lbl a, .lbl span { font-weight: 400; font-size: 13px; }
+  .lbl a { font-weight: 600; }
+
+  .providers { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border: 1px solid var(--edge); border-radius: 8px; overflow: hidden; }
+  .prov { position: relative; padding: 10px 12px 10px 38px; cursor: pointer; border: solid var(--line); border-width: 0 1px 1px 0; margin: 0 -1px -1px 0; }
+  .prov:hover, .prov:has(input:checked) { background: var(--wash); }
+  .prov input { position: absolute; left: 12px; top: 13px; width: 16px; height: 16px; min-height: 0; margin: 0; accent-color: var(--accent); }
+  .prov b { display: block; }
+  .prov span { color: var(--muted); font-size: 13px; }
+
+  .status { margin-top: 12px; padding: 10px 14px; border-radius: 8px; background: var(--wash); white-space: pre-wrap; word-break: break-word; }
+  .status.err { background: none; border: 1.5px solid var(--err); color: var(--err); }
+  .status:empty { display: none; }
+  .models { margin-top: 12px; border: 1px solid var(--edge); border-radius: 8px; max-height: 300px; overflow-y: auto; }
+  .models > div { display: flex; align-items: center; gap: 10px; padding: 6px 12px; }
+  .models > div + div { border-top: 1px solid var(--line); }
+  .models .name { flex: 0 1 auto; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .models .res { flex: 1 1 0; min-width: 0; text-align: right; font-size: 13px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .models .res.err { color: var(--err); }
+  .models .cur { background: var(--wash); }
+
+  details { margin-top: 20px; }
+  summary { width: fit-content; padding: 4px 0; font-weight: 600; color: var(--accent); cursor: pointer; }
+  details > .field:first-of-type { margin-top: 10px; }
+  .ahead { display: flex; align-items: center; gap: 10px; }
+  .ahead input { width: 72px; }
+  .sites { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+  .chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px 2px 12px; border-radius: 8px; background: var(--wash); overflow-wrap: anywhere; }
+  .chip button { flex: none; width: 28px; height: 28px; border: 0; border-radius: 6px; background: none; font-size: 18px; line-height: 1; }
+  .chip button:hover { background: var(--line); }
+  .swatches { display: flex; flex-wrap: wrap; gap: 8px 20px; }
+  .swatch { display: flex; align-items: center; gap: 8px; min-height: 36px; cursor: pointer; }
+  .swatch input { appearance: none; width: 28px; height: 28px; min-height: 0; padding: 0; margin: 0; border: 1px solid var(--edge); border-radius: 50%; background: var(--c); forced-color-adjust: none; overflow: hidden; cursor: pointer; }
+  .swatch input::-webkit-color-swatch-wrapper { padding: 0; } .swatch input::-webkit-color-swatch { border: 0; }
+  #accent-own:not(.on) { background: conic-gradient(#e33, #dc3, #3b5, #3bd, #45e, #c3c, #e33); } #accent-own:not(.on)::-webkit-color-swatch { opacity: 0; }
+  .swatch input:checked, .swatch input.on { border-color: var(--paper); box-shadow: 0 0 0 2.5px var(--ink); }
+  .dock { display: flex; align-items: center; gap: 24px; padding: 4px 0 12px; }
+  .dock > div { flex: 1; display: grid; grid-template-columns: max-content minmax(0, 260px); align-items: center; gap: 4px 16px; }
+  .dock input { min-height: 28px; padding: 0; border: 0; accent-color: var(--accent); }
+  .dock img { flex: none; margin: auto; }
+  @media (max-width: 560px) { .dock > div { grid-template-columns: minmax(0, 1fr); } }
+  .danger { margin-top: 24px; color: var(--err); border-color: currentColor; }
+  kbd { font: 600 13px "Segoe UI", system-ui, sans-serif; padding: 3px 8px; border: 1px solid var(--edge); border-bottom-width: 3px; border-radius: 6px; }
+
+  @media (max-width: 860px) {
+    body { display: block; }
+    .side { z-index: 1; margin: 0 -24px; padding: 12px 24px 8px; background: var(--paper); border-bottom: 1px solid var(--line); }
+    .side h1 { font-size: 17px; padding: 0; } .side .ver { display: inline; margin-left: 4px; }
+    .side nav { display: flex; flex-wrap: wrap; margin: 6px -12px 0; }
+    .side .saved { position: absolute; right: 24px; top: 14px; }
+    main { padding-top: 28px; }
+  }
+  @media (max-width: 560px) {
+    .providers { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .row.wrap { flex-wrap: wrap; } .row.wrap .grow { flex-basis: 100%; }
+  }
 </style>
 
-<div class="top"><div class="in">
-  <div class="logo" aria-hidden="true">MD</div>
-  <div class="title"><h1>Manga Dịch <small class="ver" id="ver"></small></h1><span class="saved" id="saved" role="status">✓ Đã lưu</span></div>
-  <nav aria-label="Mục cài đặt"><a href="#ai">Kết nối AI</a><a href="#translate">Cách dịch</a><a href="#memory">Trí nhớ AI</a><a href="#keys">Phím tắt</a></nav>
-</div></div>
+<div class="side">
+  <h1><span class="logo" aria-hidden="true"></span>Dịch Manga <small class="ver" id="ver"></small></h1>
+  <nav aria-label="Mục cài đặt" id="tabs">
+    <button type="button" data-tab="ai">Kết nối AI</button>
+    <button type="button" data-tab="translate">Khi đọc truyện</button>
+    <button type="button" data-tab="memory">Xưng hô và tên</button>
+    <button type="button" data-tab="look">Giao diện</button>
+    <button type="button" data-tab="keys">Phím tắt</button>
+  </nav>
+  <div class="saved" id="saved" role="status"></div>
+</div>
 
 <main>
-  <div class="banner" id="stale" role="alert" hidden>
-    <b>Extension vừa được cập nhật nhưng chưa tải lại.</b>
-    <button class="btn small primary" id="reload" type="button" style="margin-top:6px">Tải lại extension</button>
+  <div class="notice" id="stale" role="alert" hidden>
+    <b>Extension vừa cập nhật nhưng chưa tải lại.</b>
+    Tải lại rồi bấm F5 ở trang truyện đang mở.
+    <p style="margin-top:10px"><button class="btn primary" id="reload" type="button">Tải lại extension</button></p>
   </div>
 
-  <section class="card" id="ai" aria-labelledby="h-ai">
-    <header><div class="num">1</div><div><h2 id="h-ai">Kết nối AI</h2><p>Mọi thay đổi được lưu ngay khi bạn gõ. Key chỉ nằm trên máy bạn.</p></div></header>
+  <section id="ai" aria-labelledby="h-ai">
+    <h2 id="h-ai">Kết nối AI</h2>
+    <p>Chọn nơi cung cấp AI, dán key, rồi để extension tự tìm model đọc truyện tốt. Key chỉ lưu trên máy bạn và chỉ gửi tới nơi bạn chọn.</p>
 
     <div class="providers" role="radiogroup" aria-label="Nhà cung cấp AI" id="providers">
-      <label class="prov"><input type="radio" name="provider" value="gemini"><b>Google Gemini</b><span>Có gói miễn phí</span><i class="tag">FREE</i></label>
-      <label class="prov"><input type="radio" name="provider" value="openrouter"><b>OpenRouter</b><span>Nhiều model, có model free</span><i class="tag">FREE</i></label>
-      <label class="prov"><input type="radio" name="provider" value="groq"><b>Groq</b><span>Nhanh, có gói miễn phí</span><i class="tag">FREE</i></label>
-      <label class="prov"><input type="radio" name="provider" value="anthropic"><b>Anthropic Claude</b><span>Dịch văn phong tốt</span></label>
-      <label class="prov"><input type="radio" name="provider" value="openai"><b>OpenAI GPT</b><span>API chính hãng</span></label>
+      <label class="prov"><input type="radio" name="provider" value="gemini"><b>Google Gemini</b><span>Có gói miễn phí, nên thử trước</span></label>
+      <label class="prov"><input type="radio" name="provider" value="openrouter"><b>OpenRouter</b><span>Nhiều model, có loại miễn phí</span></label>
+      <label class="prov"><input type="radio" name="provider" value="groq"><b>Groq</b><span>Miễn phí nhưng giới hạn chặt</span></label>
+      <label class="prov"><input type="radio" name="provider" value="anthropic"><b>Anthropic Claude</b><span>Trả phí, văn phong tốt</span></label>
+      <label class="prov"><input type="radio" name="provider" value="openai"><b>OpenAI GPT</b><span>Trả phí</span></label>
       <label class="prov"><input type="radio" name="provider" value="custom"><b>Tùy chỉnh</b><span>Cổng trung gian, Ollama…</span></label>
     </div>
 
-    <div class="grid2">
-      <div class="field">
-        <label class="lbl" for="key">API key <a id="getkey" href="#" target="_blank" rel="noopener">Lấy key ↗</a></label>
-        <div class="row">
-          <input class="grow" id="key" type="password" placeholder="Dán API key" autocomplete="off" spellcheck="false">
-          <button class="btn" id="eye" type="button" aria-label="Hiện key">Hiện</button>
-        </div>
-      </div>
-      <div class="field">
-        <label class="lbl" for="base">Base URL</label>
-        <input id="base" type="url" spellcheck="false" autocomplete="off">
-        <p class="hint" id="base-hint"></p>
+    <div class="field">
+      <div class="lbl"><label for="key">API key</label><a id="getkey" href="#" target="_blank" rel="noopener">Lấy key ở đây</a></div>
+      <div class="row">
+        <input class="grow" id="key" type="password" placeholder="Dán API key" autocomplete="off" spellcheck="false">
+        <button class="btn" id="eye" type="button" aria-label="Hiện key">Hiện</button>
       </div>
     </div>
+    <details id="base-box">
+      <summary>Địa chỉ API (Base URL)</summary>
+      <div class="field">
+        <input id="base" type="url" spellcheck="false" autocomplete="off" aria-label="Base URL" aria-describedby="base-hint">
+        <p class="hint" id="base-hint"></p>
+      </div>
+    </details>
 
     <div class="field">
-      <label class="lbl" for="model">Model đang dùng</label>
-      <div class="row">
-        <input class="grow" id="model" list="model-list" placeholder="Bấm “Tìm model tốt nhất” hoặc gõ tên model" spellcheck="false" autocomplete="off">
+      <label class="lbl" for="model">Model đọc truyện</label>
+      <div class="row wrap">
+        <input class="grow" id="model" list="model-list" placeholder="Tự tìm, hoặc gõ tên model" spellcheck="false" autocomplete="off">
         <datalist id="model-list"></datalist>
         <button class="btn" id="test" type="button">Kiểm tra</button>
         <button class="btn primary" id="find" type="button">Tìm model tốt nhất</button>
       </div>
-      <p class="hint">“Tìm model tốt nhất” gọi thử từng model bằng một ảnh mẫu và chọn model nhanh nhất mà vẫn đọc đúng chữ, đặt đúng ô.</p>
+      <p class="hint">Gọi thử từng model bằng một ảnh mẫu, chọn model nhanh nhất mà vẫn đọc đúng chữ và đặt đúng chỗ.</p>
     </div>
     <div class="status" id="msg" role="status"></div>
     <div class="models" id="models" hidden></div>
 
-    <div class="field" style="margin-top:16px">
-      <label class="lbl" for="polish-model">Model trau chuốt văn phong <span class="muted" style="font-weight:400;font-size:12px">tuỳ chọn</span></label>
-      <div class="row">
-        <input class="grow" id="polish-model" list="model-list" placeholder="Để trống = dùng chung model ở trên" spellcheck="false" autocomplete="off">
-        <button class="btn" id="test-polish" type="button">Kiểm tra</button>
+    <details id="polish-box">
+      <summary>Dùng model khác để trau chuốt câu chữ</summary>
+      <div class="field">
+        <div class="row wrap">
+          <input class="grow" id="polish-model" list="model-list" placeholder="Để trống: dùng chung model đọc truyện" spellcheck="false" autocomplete="off" aria-label="Model trau chuốt">
+          <button class="btn" id="test-polish" type="button">Kiểm tra</button>
+        </div>
+        <p class="hint">Bước này chỉ gửi chữ, không gửi ảnh. Model đọc truyện nên nhanh, còn model trau chuốt nên giỏi tiếng Việt vì văn phong phụ thuộc chủ yếu vào nó.</p>
+        <div class="status" id="polish-msg" role="status"></div>
       </div>
-      <p class="hint">Lượt trau chuốt chỉ gửi chữ (không gửi ảnh) nên dùng model mạnh vẫn nhanh. Model đọc ảnh nên nhanh, model trau chuốt nên giỏi tiếng Việt: văn phong phụ thuộc chủ yếu vào model này.</p>
-      <div class="status" id="polish-msg" role="status"></div>
-    </div>
+    </details>
   </section>
 
-  <section class="card" id="translate" aria-labelledby="h-tr">
-    <header><div class="num">2</div><div><h2 id="h-tr">Cách dịch</h2><p>Trang đang mở đổi theo ngay, không cần tải lại.</p></div></header>
-    <label class="switch"><input type="checkbox" id="polish"><span class="track" aria-hidden="true"></span>
-      <span class="txt">Trau chuốt văn phong &amp; xưng hô<small>Thêm 1 lượt gọi chỉ có chữ: viết lại cho tự nhiên, sửa xưng hô anh/em, ông/cháu… cho đúng quan hệ và nhất quán</small></span></label>
-    <label class="switch"><input type="checkbox" id="recover"><span class="track" aria-hidden="true"></span>
-      <span class="txt">Dịch bù chữ bị sót<small>Tự dò bong bóng còn chữ gốc mà chưa có bản dịch, cắt riêng vùng đó gửi AI dịch lại (tối đa 8 vùng/trang, chung một lượt gọi)</small></span></label>
-    <label class="switch"><input type="checkbox" id="mangaFont"><span class="track" aria-hidden="true"></span>
-      <span class="txt">Font truyện tranh<small>Chữ dịch dùng font Mali (nét tay, đủ dấu tiếng Việt) và xếp dòng theo dáng bong bóng; tắt để dùng font hệ thống</small></span></label>
-    <label class="switch"><input type="checkbox" id="sfx"><span class="track" aria-hidden="true"></span>
-      <span class="txt">Dịch cả SFX (từ tượng thanh)<small>Tắt để chỉ giữ lời thoại</small></span></label>
-    <label class="switch"><input type="checkbox" id="textOnly"><span class="track" aria-hidden="true"></span>
-      <span class="txt">Bỏ qua trang không có chữ<small>Trang bìa, tranh minh họa: không tốn lượt gọi; có nút “Vẫn dịch” trên trang</small></span></label>
-    <label class="switch"><input type="checkbox" id="skipVi"><span class="track" aria-hidden="true"></span>
-      <span class="txt">Bỏ qua chương đã là tiếng Việt<small>MangaDex: không tốn lượt gọi nào. Site khác: sau trang đầu thấy đã là tiếng Việt thì dừng cả chương; có nút “Vẫn dịch” trên trang</small></span></label>
-    <label class="switch"><input type="checkbox" id="stream"><span class="track" aria-hidden="true"></span>
-      <span class="txt">Hiện chữ dần khi AI đang viết<small>Bong bóng nào AI viết xong là hiện ngay, chưa xoá chữ gốc; cả trang xong thì vẽ lại đầy đủ. Tắt để chỉ hiện khi xong cả trang</small></span></label>
-    <label class="switch"><input type="checkbox" id="fastRead"><span class="track" aria-hidden="true"></span>
-      <span class="txt">AI đọc ảnh nhanh<small>Bảo model “suy nghĩ” ít khi đọc ảnh (Gemini, GPT, gpt-oss, qwen). Nhanh hơn với model có suy nghĩ; tắt nếu thấy bong bóng bị đặt lệch hơn</small></span></label>
+  <section id="translate" hidden aria-labelledby="h-tr">
+    <h2 id="h-tr">Khi đọc truyện</h2>
+    <p>Trang truyện đang mở đổi theo ngay, không cần tải lại.</p>
+    <label class="switch"><input type="checkbox" id="polish">
+      <span class="txt">Trau chuốt văn phong và xưng hô<small>Thêm 1 lượt gọi AI mỗi trang để câu tự nhiên và xưng hô anh/em, ông/cháu… nhất quán. Nên bật.</small></span></label>
+    <label class="switch"><input type="checkbox" id="sfx">
+      <span class="txt">Dịch cả từ tượng thanh<small>ẦM, RẦM, VÙ… vẽ trên tranh. Tắt để chỉ giữ lời thoại.</small></span></label>
 
-    <label class="field" style="margin-top:14px"><b>Dịch trước</b>
-      <span style="display:flex;align-items:center;gap:8px"><input type="number" id="ahead" min="0" max="10" step="1" style="width:5em"> trang sau trang đang đọc</span>
-      <small class="hint">Đọc tới đâu đã có bản dịch tới đó. 0 = chỉ dịch trang đang hiện trên màn hình (ít tốn lượt gọi nhất); càng lớn càng tốn lượt gọi khi bạn đọc dở rồi bỏ.</small></label>
+    <div class="field">
+      <label class="lbl" for="ahead">Dịch trước</label>
+      <div class="ahead"><input type="number" id="ahead" min="0" max="10" step="1" aria-describedby="ahead-hint"> trang sau trang đang đọc</div>
+      <p class="hint" id="ahead-hint">Số càng lớn càng ít phải chờ, nhưng tốn lượt gọi AI cho những trang bạn không đọc tới. Đặt 0 để chỉ dịch trang đang hiện trên màn hình.</p>
+    </div>
 
-    <div style="margin-top:14px">
-      <b>Site tự dịch</b>
-      <p class="hint">Mở chapter trên các site này là tự dịch, không cần bấm icon extension. Bật/tắt từng site trong popup.</p>
+    <div class="field">
+      <h3 class="lbl">Site tự dịch</h3>
+      <p class="hint">Mở chapter trên các site này là dịch ngay. Muốn thêm site, mở truyện, bấm nút Dịch Manga rồi bật “Tự dịch”.</p>
       <div class="sites" id="sites"></div>
     </div>
+
+    <details>
+      <summary>Tiết kiệm lượt gọi và tốc độ</summary>
+      <label class="switch"><input type="checkbox" id="textOnly">
+        <span class="txt">Bỏ qua trang không có chữ<small>Trang bìa, tranh minh họa. Trên trang có nút “Vẫn dịch”.</small></span></label>
+      <label class="switch"><input type="checkbox" id="skipVi">
+        <span class="txt">Bỏ qua chương đã là tiếng Việt<small>MangaDex: không tốn lượt gọi nào. Site khác: dừng sau trang đầu. Trên trang có nút “Vẫn dịch”.</small></span></label>
+      <label class="switch"><input type="checkbox" id="recover">
+        <span class="txt">Dịch bù chữ bị sót<small>Bong bóng còn chữ gốc được cắt riêng và gửi lại, tối đa 8 chỗ mỗi trang trong một lượt gọi.</small></span></label>
+      <label class="switch"><input type="checkbox" id="stream">
+        <span class="txt">Hiện chữ dần khi AI đang viết<small>Câu nào xong hiện câu đó. Tắt để chờ xong cả trang rồi mới hiện.</small></span></label>
+      <label class="switch"><input type="checkbox" id="fastRead">
+        <span class="txt">AI đọc ảnh nhanh<small>Bảo model bớt “suy nghĩ” khi đọc ảnh (Gemini, GPT, gpt-oss, qwen). Tắt nếu chữ hay bị đặt lệch.</small></span></label>
+    </details>
   </section>
 
-  <section class="card" id="memory" aria-labelledby="h-mem">
-    <header><div class="num">3</div><div><h2 id="h-mem">Trí nhớ AI</h2><p>Bảng xưng hô và tên riêng AI tự học riêng cho từng bộ truyện, dùng cho mọi chapter sau của bộ đó. Sửa trực tiếp nếu AI ghi sai quan hệ.</p></div></header>
+  <section id="memory" hidden aria-labelledby="h-mem">
+    <h2 id="h-mem">Xưng hô và tên</h2>
+    <p>AI tự ghi lại ai gọi ai là gì, riêng cho từng bộ truyện, và dùng cho mọi chapter sau. Sửa ở đây nếu nó hiểu sai quan hệ.</p>
     <div class="field">
       <label class="lbl" for="mem-site">Bộ truyện</label>
       <select id="mem-site"></select>
     </div>
-    <div class="field">
-      <label class="lbl" for="mem-glossary">Bảng xưng hô <span class="muted" style="font-weight:400;font-size:12px">mỗi dòng một cặp</span></label>
-      <textarea id="mem-glossary" rows="6" placeholder="Ken ↔ Mio (anh trai ↔ em gái): Ken xưng anh gọi Mio là em; Mio xưng em gọi Ken là anh hai"></textarea>
+    <div id="mem-fields">
+      <div class="field">
+        <label class="lbl" for="mem-glossary">Bảng xưng hô <span class="muted">mỗi dòng một cặp</span></label>
+        <textarea id="mem-glossary" rows="5" placeholder="Ken ↔ Mio (anh trai ↔ em gái): Ken xưng anh gọi Mio là em; Mio xưng em gọi Ken là anh hai"></textarea>
+      </div>
+      <div class="field">
+        <label class="lbl" for="mem-names">Tên riêng giữ nguyên <span class="muted">cách nhau bằng dấu phẩy</span></label>
+        <textarea id="mem-names" rows="2"></textarea>
+      </div>
+      <div class="field">
+        <h3 class="lbl">Câu bạn đã sửa</h3>
+        <p class="hint">AI bắt chước các câu này ở những trang sau.</p>
+        <div class="sites" id="mem-examples"></div>
+      </div>
+      <details>
+        <summary>Nhân vật và ghi chú văn phong</summary>
+        <div class="field">
+          <label class="lbl" for="mem-chars">Nhân vật <span class="muted">mỗi dòng một người, AI tự ghi dần</span></label>
+          <textarea id="mem-chars" rows="4" placeholder="Roka: nam sinh ~16, bạn thân Miko; gọi mẹ Miko là cô"></textarea>
+        </div>
+        <div class="field">
+          <label class="lbl" for="mem-notes">Ghi chú văn phong <span class="muted">mỗi dòng một ghi chú</span></label>
+          <textarea id="mem-notes" rows="3" placeholder="Manga học đường, giọng trẻ trung&#10;Nhân vật chính hay nói trống không"></textarea>
+        </div>
+      </details>
+      <button class="btn danger" id="mem-reset" type="button">Xoá những gì AI nhớ về bộ này</button>
     </div>
-    <div class="field">
-      <label class="lbl" for="mem-names">Tên riêng giữ nguyên <span class="muted" style="font-weight:400;font-size:12px">cách nhau bằng dấu phẩy</span></label>
-      <textarea id="mem-names" rows="2" style="min-height:52px"></textarea>
-    </div>
-    <div class="field">
-      <label class="lbl" for="mem-notes">Ghi chú văn phong cho AI <span class="muted" style="font-weight:400;font-size:12px">mỗi dòng một ghi chú</span></label>
-      <textarea id="mem-notes" rows="3" style="min-height:64px" placeholder="Manga học đường, giọng trẻ trung&#10;Nhân vật chính hay nói trống không"></textarea>
-    </div>
-    <div class="field">
-      <label class="lbl" for="mem-chars">Nhân vật <span class="muted" style="font-weight:400;font-size:12px">AI tự ghi dần; mỗi dòng một người</span></label>
-      <textarea id="mem-chars" rows="4" placeholder="Roka: nam sinh ~16, bạn thân Miko; gọi mẹ Miko là cô"></textarea>
-    </div>
-    <div class="field">
-      <label class="lbl">Câu bạn đã sửa <span class="muted" style="font-weight:400;font-size:12px">bấm đúp vào bản dịch trên trang để sửa; AI bắt chước các câu này ở trang sau</span></label>
-      <div class="sites" id="mem-examples"></div>
-    </div>
-    <button class="btn small" id="mem-reset" type="button">Xoá trí nhớ của bộ này</button>
   </section>
 
-  <section class="card" id="keys" aria-labelledby="h-keys">
-    <header><div class="num">4</div><div><h2 id="h-keys">Phím tắt</h2><p>Dịch tab đang mở mà không cần mở popup.</p></div></header>
-    <p style="margin:0"><kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>D</kbd> &nbsp;<button class="linkbtn" id="shortcuts" type="button">Đổi phím tắt ↗</button></p>
+  <section id="look" hidden aria-labelledby="h-look">
+    <h2 id="h-look">Giao diện</h2>
+    <p>Nền sáng hay tối đi theo trình duyệt.</p>
+    <div class="swatches" role="radiogroup" aria-label="Màu">
+      <label class="swatch"><input type="radio" name="accent" value="#2f7a52" style="--c:#2f7a52">Trà xanh</label>
+      <label class="swatch"><input type="radio" name="accent" value="#00658c" style="--c:#00658c">Xanh biển</label>
+      <label class="swatch"><input type="radio" name="accent" value="#b0316f" style="--c:#b0316f">Anh đào</label>
+      <label class="swatch"><input type="radio" name="accent" value="#6a4bb5" style="--c:#6a4bb5">Tử đằng</label>
+      <label class="swatch"><input type="radio" name="accent" value="#a85a00" style="--c:#a85a00">Hổ phách</label>
+      <label class="swatch"><input type="radio" name="accent" value="#000000" style="--c:#000000">Mực đen</label>
+      <label class="swatch"><input type="color" id="accent-own">Tự chọn</label>
+    </div>
+    <p class="hint">Dùng cho bảng điều khiển, trang này và các nút trên trang truyện. Độ đậm nhạt được tự chỉnh để chữ luôn dễ đọc.</p>
+    <label class="switch" style="margin-top:12px"><input type="checkbox" id="dock">
+      <span class="txt">Nút Dịch Manga trên trang truyện<small>Bấm để mở bảng điều khiển ngay tại trang. Kéo tới đâu cũng được nếu nút che mất tranh.</small></span></label>
+    <div class="dock" id="dock-look">
+      <div>
+        <label for="dockSize">Kích cỡ</label><input type="range" id="dockSize" min="28" max="88" step="4">
+        <label for="dockFaint">Độ rõ khi không dùng tới</label><input type="range" id="dockFaint" min="20" max="100" step="5">
+      </div>
+      <img src="icon.png" alt="" id="dock-sample">
+    </div>
+    <label class="switch"><input type="checkbox" id="mangaFont">
+      <span class="txt">Font truyện tranh<small>Chữ nét tay Mali, xếp dòng theo dáng bong bóng. Tắt để dùng font hệ thống.</small></span></label>
+  </section>
+
+  <section id="keys" hidden aria-labelledby="h-keys">
+    <h2 id="h-keys">Phím tắt</h2>
+    <p>Dịch tab đang mở mà không cần bấm vào icon.</p>
+    <div class="row"><span><kbd>Alt</kbd> <kbd>Shift</kbd> <kbd>D</kbd></span> <button class="linkbtn" id="shortcuts" type="button">Đổi phím tắt</button></div>
+    <p class="hint" style="margin-top:20px">Mã nguồn và hướng dẫn: <a href="https://github.com/SakerLy/translate-managa" target="_blank" rel="noopener">GitHub</a></p>
   </section>
 </main>
 
